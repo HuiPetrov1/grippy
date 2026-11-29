@@ -48,8 +48,24 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   hand and counts until you press Stop. The count, time and tempo are saved to the exercise
   like any measurement; the count can be corrected before saving.
 - **What crosses between the phones:** the count, each rep's time, the hand as 21 points for
-  a small preview, and a movement signal. No pictures or video leave the camera phone.
-- **How it counts:** the camera runs at up to 30 frames a second; every frame is shrunk to a 32×24
+  a small preview, a movement signal, and about once a second a 64×48 brightness thumbnail with the
+  followed area marked (the "camera view" on the main phone: with the back camera in use the camera
+  phone's own screen faces away, so this is how the framing is checked). No photos or video leave the
+  camera phone.
+- **How it counts, first choice — the weight:** the exercises this is used for have a weight hanging
+  from a strap that goes up and down. Every frame is shrunk to 64×48 brightness values; for each of
+  165 overlapping tiles the phone works out how far the tile's contents moved up or down since the frame
+  before (`FlowField`, Lucas–Kanade; "up and down" comes from the gravity sensor, so it holds whichever
+  way the phone stands). The tiles that move together are the weight, the strap and the hand; their
+  summed movement is one number, and each rise and return of it is a rep (`WeightCounter` in
+  `WeightCounter.kt`). It waits for 3 alike reps, then counts each one as it comes back down. Sideways
+  swinging of the weight is not measured; movement elsewhere in the picture does not reach the number;
+  when the weight is put down (it leaves the band the reps moved in) counting stops, and it only resumes
+  for 5 alike reps in the same place at the same size and pace. Once the weight has been found in a set,
+  the count is this counter's and nothing else's. Measured in `tools/repcount/REPORT.md`, "Run 5";
+  `WeightReferenceTests` checks the port against the reference when `GRIPPY_WEIGHTLAB` points at the lab's
+  fixtures.
+- **How it counts, otherwise (no weight found going up and down):** every frame is also shrunk to a 32×24
   brightness grid (each cell the average of its block of pixels). MediaPipe's hand model (Apache-2.0,
   bundled as `assets/hand_landmarker.task`, runs on the phone, on its own thread) looks at the newest
   frame whenever it is free and gives up to two hands. Six counters run side by side (`RepCounter.kt`):
@@ -60,10 +76,11 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   port of `tools/repcount/repcounter.py`, measured on 21 real exercise clips plus quick-rep sets
   (`tools/repcount/REPORT.md`); `RepCounterReferenceTests` checks the port against it when
   `GRIPPY_REPLAB` points at the lab's fixtures.
-- **Framing:** phone on a stand; the working forearm and hand large in the picture (a third to half
-  of it); the hand visible, not hidden behind the weight; background and the other hand still. The
-  count appears after the 3rd rep (quick small reps on a sway: about the 8th); sets of 1–2 reps are not
-  counted. The main phone shows the camera's frame rate; below 20 a second, give it more light.
+- **Framing:** phone on a stand; **the weight in the picture** for the whole rep, with the strap and the
+  hand if possible; nothing else moving up and down near it. The main phone's camera view shows the
+  picture and tints what is being followed green ("Following the weight"). The count appears after the
+  3rd rep; sets of 1–2 reps are not counted. The main phone shows the camera's frame rate; below 20 a
+  second, give it more light.
 - **Camera sessions:** Measure → "Camera session" keeps plans: exercises in order, each with a weight and
   the arm order (drag to reorder). A session goes set by set: you tap **Start** when ready, tap the card
   to finish the set, and the rest screen shows the rest time (counting up; nothing starts by itself), the
@@ -76,7 +93,7 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   admin, lock only) the camera phone switches its screen off when the session ends.
 - **Tuning data:** with "Keep each set's measurements" on, the camera phone writes each set to
   `Android/data/app.grippy/files/traces/` as numbers only (format in `SetTrace.kt`).
-  "Send the last sets" (camera phone, Settings → Camera phone) zips the newest 12 for the share sheet;
+  "Send the last sets" (camera phone, Settings → Camera phone) zips the newest 8 for the share sheet;
   or `adb pull` them. Replay one with `tools/repcount/eval.py --bin3` (exactly as the phone counted).
 - **Testing without the main phone:** `scripts/grippy-camtest.py` plays the main phone from a
   PC with Bluetooth: `grippy-camtest.py set 30` wakes the camera, counts for 30 s and prints

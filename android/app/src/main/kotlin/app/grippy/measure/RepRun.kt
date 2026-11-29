@@ -121,6 +121,8 @@ class RepRun(
         private set
     /** The hand the camera sees, for the little preview: 21 x, y pairs, or null. */
     var seen by mutableStateOf<FloatArray?>(null)
+    /** The camera's small picture and what it follows in it, about once a second. */
+    var view by mutableStateOf<CamEvent.View?>(null)
         private set
     var aspect by mutableStateOf(0.75f)
         private set
@@ -156,6 +158,7 @@ class RepRun(
                 count = maxOf(count, event.count)
             }
             is CamEvent.Summary -> summary?.complete(event)
+            is CamEvent.View -> view = event
         }
     }
 
@@ -209,8 +212,28 @@ class RepRun(
         results.putAll(done)
         lastDone = done.keys.maxOrNull()
         restFrom = if (restSecondsAgo > 0) SystemClock.elapsedRealtime() - restSecondsAgo * 1000L else 0L
-        tracking = Tracking.Hand
+        tracking = Tracking.Weight
         cameraFps = 30
+        // A made-up camera picture (a phone standing upright): a wall, a bench, a strap and a plate, the plate followed.
+        val w = app.grippy.camera.WeightTuning.FLOW_W
+        val h = app.grippy.camera.WeightTuning.FLOW_H
+        val luma = ByteArray(w * h) { i ->
+            val x = h - 1 - i / w          // across the upright picture
+            val y = i % w                  // down it
+            when {
+                y in 44..46 && x in 17..31 -> 40
+                y in 26..43 && x in 23..25 -> 70
+                y in 22..25 && x < 30 -> 215
+                y in 26..27 && x < 22 -> 95
+                else -> 150 - y
+            }.toByte()
+        }
+        val tilesX = app.grippy.camera.WeightTuning.TILES_X
+        val tiles = ByteArray(app.grippy.camera.WeightTuning.TILES) { k ->
+            val r = k / tilesX; val c = k % tilesX
+            (if (c in 9..10 && r in 3..6) 255 else if (c in 6..10 && r in 4..5) 150 else 0).toByte()
+        }
+        view = CamEvent.View(1, false, luma, tiles)
         marks.addAll(List(count) { RepMark((it + 1) * 1100, 1100, 100) })
         signal.addAll(List((elapsed * 10).toInt()) { ForcePoint(it / 10.0, 50 + 45 * kotlin.math.sin(it / 10.0 * 2 * Math.PI / 1.1)) })
     }

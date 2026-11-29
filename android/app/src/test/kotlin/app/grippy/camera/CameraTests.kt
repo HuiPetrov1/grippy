@@ -57,6 +57,19 @@ class CamProtocolTests {
     }
 
     @Test
+    fun theCamerasSmallPictureCrossesWhole() {
+        val luma = ByteArray(WeightTuning.FLOW_DIM) { (it % 251).toByte() }
+        val tiles = ByteArray(WeightTuning.TILES) { (it * 3).toByte() }
+        val view = CamCodec.decodeEvent(CamCodec.encode(CamEvent.View(3, true, luma, tiles))) as CamEvent.View
+        assertEquals(3, view.quarters)
+        assertTrue(view.mirror)
+        assertTrue(luma.contentEquals(view.luma))
+        assertTrue(tiles.contentEquals(view.tiles))
+        val bare = CamCodec.decodeEvent(CamCodec.encode(CamEvent.View(0, false, luma, ByteArray(0)))) as CamEvent.View
+        assertEquals(0, bare.tiles.size)
+    }
+
+    @Test
     fun rubbishIsIgnoredNotCrashedOn() {
         assertNull(CamCodec.decodeCommand(byteArrayOf()))
         assertNull(CamCodec.decodeCommand(byteArrayOf(0x7f)))
@@ -248,9 +261,10 @@ class RepCounterReferenceTests {
                 RepCounter.Source.PictureFast -> "picture fast"
                 RepCounter.Source.HandAFast -> "hand A fast"
                 RepCounter.Source.HandBFast -> "hand B fast"
+                RepCounter.Source.Weight -> "weight"
             }
             if (last.count != count.toInt()) problems += "$name: count ${last.count} vs $count"
-            if (counter.perSignal != perSignal) problems += "$name: per signal ${counter.perSignal} vs $perSignal"
+            if (counter.perSignal.take(perSignal.size) != perSignal) problems += "$name: per signal ${counter.perSignal} vs $perSignal"
             if (sourceName != lines[0].substringAfter(' ')) problems += "$name: source $sourceName vs ${lines[0].substringAfter(' ')}"
             val got = counter.reps.map { listOf(it.tMs, it.durationMs, it.amplitude) }
             if (got != reps) problems += "$name: reps $got vs $reps"

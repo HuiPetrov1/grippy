@@ -1,0 +1,7 @@
+[
+ {"name": "plateA", "source_url": "https://www.youtube.com/watch?v=WOdLilqjABQ", "span_s": [6.5, 18.5], "mode": "L", "true_reps": 6, "accepted_counts": [6, 7], "notes": "plate hanging from a strap, small swing; the 7th is half size"},
+ {"name": "plateB", "source_url": "https://www.youtube.com/watch?v=WOdLilqjABQ", "span_s": [19.5, 47.0], "mode": "L", "true_reps": 14, "accepted_counts": [14], "notes": "truth from truth_dark.py, box 0.52,0.2,0.80,1.0, threshold 70; upright variant: --mode P --crop 0.35,0,0.95,1"},
+ {"name": "plateC", "source_url": "https://www.youtube.com/watch?v=HIeijBerTWE", "span_s": [3.0, 27.0], "mode": "L", "true_reps": 2, "accepted_counts": [0, 2], "notes": "two slow heavy reps, then put down"},
+ {"name": "redP", "source_url": "https://www.youtube.com/watch?v=slruRCVS0RQ", "span_s": [43.2, 70.5], "mode": "P", "true_reps": 10, "accepted_counts": [10, 11], "notes": "portrait clip; red plate on a purple strap; starts mid-movement"},
+ {"name": "pronDrop", "source_url": "https://www.youtube.com/watch?v=iVaO0MLFniE", "span_s": [5.0, 44.0], "mode": "L", "true_reps": 3, "accepted_counts": [3, 4], "notes": "heavy pronation off a table; put down at about 18 s, then the lifter walks about: nothing may be counted after that"}
+]

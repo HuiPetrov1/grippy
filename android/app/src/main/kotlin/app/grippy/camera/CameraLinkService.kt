@@ -251,10 +251,10 @@ class CameraLinkService : Service() {
     private fun battery(): Int =
         getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 0
 
-    /** Frames are only worth sending fresh: when the radio is behind, they are dropped, never queued up. */
+    /** Frames and the small picture are only worth sending fresh: when the radio is behind, they are dropped, never queued up. */
     private fun send(event: CamEvent) {
         if (subscribers.isEmpty()) return
-        if (event is CamEvent.Frame && queued > MAX_QUEUED_FRAMES) return
+        if ((event is CamEvent.Frame || event is CamEvent.View) && queued > MAX_QUEUED_FRAMES) return
         queued++
         outbox.trySend(Outgoing(event))
     }

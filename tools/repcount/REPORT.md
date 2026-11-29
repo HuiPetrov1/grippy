@@ -3,6 +3,81 @@
 Status: final (run 3, 2026-11-23). Everything below was measured with the files in this folder; what could not be
 verified is listed at the end.
 
+## Run 5 (2026-11-29): follow the weight
+
+**Why.** On the user's real sets (strap over the knuckles, weight hanging from it; wrist extension,
+pronation, supination, "rising") the count was wrong most of the time, a supination set counted 0, and
+arm movement after the weight was put down was counted. Every screenshot from the phones says "Following
+the movement" with an empty camera view: the hand model never found the hand there, so everything hung on
+the whole-picture counters. Those follow any change of brightness anywhere, do not know which way the
+movement goes, and need it to be a real share of the whole picture's contrast (`PICTURE_MIN_RANGE`).
+
+**Change.** A seventh counter, used in preference to the others once it has found its movement in a set
+(`FlowField`, `Zig`, `WeightCounter`; the count is then its count alone):
+- The frame at 64x48 (buffer orientation), blurred once (1 2 1). Per frame, for 165 overlapping 8x8-cell
+  tiles, how far the tile's contents moved (Lucas-Kanade, a second pass at half size for more than 0.7
+  cells a frame); only the component along the real vertical is kept (the phone's gravity sensor says
+  which buffer axis that is).
+- The direction of greatest movement among the tile speeds of the last 6 s picks the tiles that move
+  together; their weighted mean speed, summed over time, is the followed position in cells.
+- Those tiles must move the same way (|sum of weights| / sum of |weights| >= 0.7). A lifted weight:
+  0.74-1.0 everywhere. A weight that only swings sideways leaks into the vertical measure at its two ends
+  with opposite signs (0.0-0.45): without the blur and this rule, 20 s of pure swinging counted 16.
+- A rep is a rise of 0.3 x the usual swing above the lowest point since the last rep and a return of 0.5
+  of it (`Zig`): the level does not matter, so drift (the summed speed drifts) and slow sway do not
+  either. 3 alike reps to start, then each is counted as it comes back down.
+- A rep must be 0.4-2.5 x the usual size, 0.4-3 x the usual time, and the followed tiles must carry at
+  least half their usual share of all vertical movement in the picture.
+- The position leaves the reps' band by 2.5 usual swings: the weight was put down. Counting stops and
+  resumes only for 5 alike reps in the same place, at the same size and pace. A rep after a break of
+  3 usual rep-to-rep times is held until a second one follows.
+
+**Data** (private testing only, not redistributed; sources in `weightlab/clips.json`): three clips of a
+plate hanging from a strap, lifted by the hand or wrist (truth for the main one from the height of the dark
+plate against a white wall, independent of the flow), one of a heavy pronation off a table that ends with
+the weight put down and the lifter walking about, each also sped up 2x and 3x, at 15 and 10 frames a
+second, with every 4th frame lost, with the phone upright and lying, and with noise. Made-up sets
+(`weightlab/synth.py`): a real frame as the room, a flat-lying plate on a strap moving 4-40 pixels of a
+480x640 picture, with a pendulum swing, a swaying body, exposure flicker, a slow bob of the whole arm, a
+rest, the weight put down and an arm waved about afterwards.
+
+"old" = the counters before this run with no hand found, as on the user's phone.
+
+| set | true | old | new |
+|---|---|---|---|
+| plate on a strap, main clip (27 s) | 14 | 8 | **14** |
+| same, 2x / 3x faster, 15 / 10 fps, every 4th frame lost; each also with noise | 14 | - | 14 each |
+| same, upright crop (the plate large in the picture) / and 3x faster (10 cells in 0.4 s) | 14 | - | 13 / 12 |
+| plate on a strap, second clip (12 s, small swing) | 6-7 | 6 | 6 |
+| red plate, pronation/rise, upright (27 s); also 2x, 3x, 15 fps, lying | 10 | 10 | 10 each |
+| heavy pronation, then put down and walking about | 3-4 | 0 | 3, none after the put-down |
+| two slow heavy reps, then put down | 2 | 0 | 0 (under 3 reps) |
+| made-up: 40 reps of 4 px (0.4 cell), also in a dim picture | 40 | 0 | **40 / 40** |
+| made-up: 30 twitchy reps of 6 px at 0.8 s | 30 | 0 | **30** |
+| made-up: 40 reps on a slow bob twice their size | 40 | 6 | 39 |
+| made-up: 30 reps, weight swinging sideways 1.5x its lift, body swaying | 30 | 32 | 30 |
+| made-up: 30 reps with the weight swinging 3.5x / 6x its lift | 30 | - | 30 / 30 |
+| made-up: no reps, the weight only swings sideways for 20 s | 0 | 17 | weight counter 0 (*) |
+| made-up: 30 / 40 / 50 reps of 30 / 8 / 12 px at 1.0 / 1.0 / 0.5 s | 30 / 40 / 50 | 30 / 40 / 50 | 30 / 40 / 50 |
+| made-up: 8 slow reps (4 s each) | 8 | 8 | 8 |
+| made-up: 30 reps with an 8 s rest in the middle | 30 | 30 | 30 |
+| made-up: 25 reps, weight put down, arm waved over the same spot / beside it / shaken | 25 | 25-27 | **25 each** |
+| made-up: nothing moves | 0 | 0 | 0 |
+
+(*) With no weight found the old counters take over, as before this run, and they count the swinging
+(17). The phones then show "No weight seen: following any movement" instead of "Following the weight".
+
+**Known failures.**
+- Reps riding a bob of the arm 2.5 times their own size: 3 of 40 (the old counters: 0).
+- An arm waved up and down 9 times with no weight anywhere: counted as 9 (it is a thing going up and
+  down). Before a set this cannot be told from reps.
+- Fewer than 3 reps are never counted; big fast movements near the camera lose reps (12 of 14 above).
+- The weight has to be in the picture. If it is not, the old counters do the counting as before.
+
+**Not verified.** Nothing here ran on the user's phones or sets: the gravity-based choice of the vertical
+axis, the real frame rate with the extra work per frame, and the user's own framing are untested. The
+phone now keeps v4 traces (the 64x48 picture too), so a real set replays exactly with `eval.py --bin3`.
+
 ## Run 4 (2026-11-24): quick, small reps
 
 **Why.** The first real set on the phone (wrist extensions with a strap, ~1 rep a second, a few degrees)

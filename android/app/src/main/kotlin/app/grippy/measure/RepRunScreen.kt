@@ -70,6 +70,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.grippy.camera.CamClient
 import app.grippy.camera.CamCommand
+import app.grippy.camera.CamEvent
+import app.grippy.camera.WeightTuning
+import androidx.compose.ui.graphics.asImageBitmap
 import app.grippy.camera.CameraRole
 import app.grippy.camera.HandOverlay
 import app.grippy.camera.Tracking
@@ -437,7 +440,7 @@ private fun CountingCard(run: RepRun, set: RepSet, position: Int, next: RepSet?,
             LiveCurve(recent, LIVE_WINDOW_SEC.toInt(), handColor, c.divider, Modifier.weight(1f).height(88.dp))
         }
         Spacer(Modifier.height(10.dp))
-        val hint = if (run.count == 0) "Counting shows after your 3rd rep (quick small reps: about the 8th)." else null
+        val hint = if (run.count == 0) "Counting shows after your 3rd rep. Keep the weight in the camera's view." else null
         Text(listOfNotNull("Tap the card to finish this set", hint).joinToString("\n"),
             style = textStyle(13.5.sp, FontWeight.Medium, c.text3), textAlign = TextAlign.Center)
         if (run.cameraFps in 1 until SLOW_CAMERA_FPS) {
@@ -483,9 +486,11 @@ private fun WakingUp(seconds: Int) {
 private fun TrackingPill(tracking: Tracking, counting: Boolean) {
     val c = measureColors()
     val (text, color) = when {
+        tracking == Tracking.Weight -> "Following the weight" to RepGreen
         tracking == Tracking.Hand -> "Hand found" to RepGreen
-        tracking == Tracking.Motion && counting -> "Following the movement" to RepAmber
-        else -> "No hand in view yet" to c.text3
+        tracking == Tracking.Motion && counting -> "No weight seen: following any movement" to RepAmber
+        counting -> "Looking for the weight going up and down" to c.text3
+        else -> "Put the weight in the camera's view" to c.text3
     }
     Row(Modifier.clip(CircleShape).background(c.raised).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Dot(color, 8.dp)
@@ -494,16 +499,72 @@ private fun TrackingPill(tracking: Tracking, counting: Boolean) {
     }
 }
 
-/** What the camera sees, as a drawn hand: enough to check the framing without sending pictures. */
+/**
+ * What the camera sees: a very small picture (enough to check the framing, with the camera phone's screen
+ * facing away), the movement it follows tinted green, and the hand if it found one.
+ */
 @Composable
 private fun SeenCard(run: RepRun, modifier: Modifier = Modifier) {
     Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF101114)), contentAlignment = Alignment.Center) {
+        val view = run.view
+        if (view != null) CameraThumb(view, Modifier.fillMaxSize())
         if (run.seen == null) {
-            Text("Camera view", style = textStyle(11.sp, FontWeight.Medium, Color(0x80FFFFFF)))
+            if (view == null) Text("Camera view", style = textStyle(11.sp, FontWeight.Medium, Color(0x80FFFFFF)))
         } else {
-            HandOverlay(run.seen, run.aspect, if (run.tracking == Tracking.Hand) RepGreen else RepAmber, Modifier.fillMaxSize().padding(6.dp), strokeDp = 2f)
+            HandOverlay(run.seen, run.aspect, if (run.tracking == Tracking.Hand) RepGreen else RepAmber, Modifier.fillMaxSize().padding(if (view == null) 6.dp else 0.dp), strokeDp = 2f)
         }
     }
+}
+
+/** The camera's small picture, upright, fitted into the box, with the followed tiles tinted. */
+@Composable
+private fun CameraThumb(view: CamEvent.View, modifier: Modifier = Modifier) {
+    val w = WeightTuning.FLOW_W
+    val h = WeightTuning.FLOW_H
+    if (view.luma.size < w * h) return
+    val turned = view.quarters % 2 == 1
+    val uw = if (turned) h else w
+    val uh = if (turned) w else h
+    // Where a buffer cell lands in the upright picture.
+    fun place(bx: Int, by: Int): Pair<Int, Int> {
+        val (x, y) = when (view.quarters) {
+            1 -> (h - 1 - by) to bx
+            2 -> (w - 1 - bx) to (h - 1 - by)
+            3 -> by to (w - 1 - bx)
+            else -> bx to by
+        }
+        return (if (view.mirror) uw - 1 - x else x) to y
+    }
+    val bitmap = remember(view) {
+        val pixels = IntArray(uw * uh)
+        for (by in 0 until h) for (bx in 0 until w) {
+            val v = view.luma[by * w + bx].toInt() and 0xFF
+            val (x, y) = place(bx, by)
+            pixels[y * uw + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        if (view.tiles.size >= WeightTuning.TILES) {
+            // Each cell takes the strongest tile over it; the followed movement shows green.
+            for (by in 0 until h) for (bx in 0 until w) {
+                var best = 0
+                val r0 = maxOf(0, (by - WeightTuning.TILE) / WeightTuning.TILE_STEP + 1)
+                val c0 = maxOf(0, (bx - WeightTuning.TILE) / WeightTuning.TILE_STEP + 1)
+                for (r in r0..minOf(WeightTuning.TILES_Y - 1, by / WeightTuning.TILE_STEP))
+                    for (c in c0..minOf(WeightTuning.TILES_X - 1, bx / WeightTuning.TILE_STEP))
+                        best = maxOf(best, view.tiles[r * WeightTuning.TILES_X + c].toInt() and 0xFF)
+                if (best < 90) continue
+                val (x, y) = place(bx, by)
+                val grey = pixels[y * uw + x] and 0xFF
+                val k = (best - 90) / 165f * 0.6f
+                val red = (grey * (1 - k) + 0x30 * k).toInt()
+                val green = (grey * (1 - k) + 0xD1 * k).toInt()
+                val blue = (grey * (1 - k) + 0x58 * k).toInt()
+                pixels[y * uw + x] = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
+            }
+        }
+        android.graphics.Bitmap.createBitmap(pixels, uw, uh, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+    androidx.compose.foundation.Image(bitmap, contentDescription = "What the camera sees", modifier = modifier,
+        contentScale = androidx.compose.ui.layout.ContentScale.Fit, filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
 }
 
 /** Seconds of movement the live curve shows. */
@@ -573,7 +634,7 @@ fun RepReviewScreen(nav: MeasureNavigator, run: RepRun) {
                         val seconds = RepRun.secondsToSave(result)
                         val tempo = if (result.reps > 0) "${"%.1f".format(Locale.US, result.seconds / result.reps)} s/rep" else "–"
                         val camera = if (result.reps != result.marks.size) " · camera counted ${result.marks.size}" else ""
-                        Text("$seconds s · $tempo · from ${if (result.tracking == Tracking.Hand) "your hand" else "movement"}$camera",
+                        Text("$seconds s · $tempo · from ${when (result.tracking) { Tracking.Hand -> "your hand"; Tracking.Weight -> "the weight"; else -> "movement" }}$camera",
                             style = textStyle(12.5.sp, FontWeight.Normal, c.text3))
                     }
                 }

@@ -98,9 +98,10 @@ fun CameraScreen(
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
                     ui.state == CamState.Starting -> Pill("Opening the camera…", Soft, Scrim, 15)
+                    ui.tracking == Tracking.Weight -> Pill("● Following the weight", Green, Scrim, 15)
                     ui.tracking == Tracking.Hand -> Pill("● Hand found", Green, Scrim, 15)
-                    counting -> Pill("● Following the movement", Amber, Scrim, 15)
-                    else -> Pill("Put your hand and forearm in view", Soft, Scrim, 15)
+                    counting -> Pill("● No weight seen: following any movement", Amber, Scrim, 15)
+                    else -> Pill("Put the weight and your hand in view", Soft, Scrim, 15)
                 }
             }
         }

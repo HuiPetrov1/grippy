@@ -10,6 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.view.Surface
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Bundle
@@ -89,6 +94,19 @@ class CameraActivity : ComponentActivity() {
     private var tones: ToneGenerator? = null
     private val startNanos = System.nanoTime()
     private var lastFrameSentAt = 0.0
+    private var lastViewSentAt = 0.0
+    /** The camera buffer's x axis runs along the phone's long side (true for nearly every phone's cameras). */
+    @Volatile private var bufferXAlongDeviceY = true
+    /** Gravity as the phone feels it (x across the screen, y along it, z out of it); zeros until known. */
+    @Volatile private var gravityX = 0f
+    @Volatile private var gravityY = 0f
+    @Volatile private var gravityZ = 0f
+    private val gravity = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            gravityX = event.values[0]; gravityY = event.values[1]; gravityZ = event.values[2]
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
     private var lastStatusAt = 0.0
     private var frames = 0
     private var handFrames = 0
@@ -117,6 +135,12 @@ class CameraActivity : ComponentActivity() {
         CamHub.screenOpen.value = true
         getSystemService(NotificationManager::class.java)?.cancel(CameraLinkService.WAKE_ID)
         publish(CamState.Starting)
+        // Which way is down decides which way "up and down" runs in the camera's picture.
+        runCatching {
+            val sensors = getSystemService(SensorManager::class.java)
+            val sensor = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            if (sensor != null) sensors?.registerListener(gravity, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        }
 
         setContent {
             GetAGripTheme {
@@ -160,6 +184,7 @@ class CameraActivity : ComponentActivity() {
 
     override fun onDestroy() {
         CamHub.screenOpen.value = false
+        runCatching { getSystemService(SensorManager::class.java)?.unregisterListener(gravity) }
         runCatching { provider?.unbindAll() }
         val executor = analysisExecutor
         executor.execute {
@@ -228,6 +253,7 @@ class CameraActivity : ComponentActivity() {
             if (bound.isFailure) { Log.e(TAG, "bind failed", bound.exceptionOrNull()); fail("The camera would not open."); return@addListener }
             preview = used
             analysis = look
+            bufferXAlongDeviceY = runCatching { cameras.getCameraInfo(chosen).getSensorRotationDegrees(Surface.ROTATION_0) % 180 != 0 }.getOrDefault(true)
             ui.problem = ""
             if (ui.state == CamState.Starting || ui.state == CamState.Failed) publish(CamState.Framing)
         }, ContextCompat.getMainExecutor(this))
@@ -278,9 +304,12 @@ class CameraActivity : ComponentActivity() {
         val exercise = ui.exercise
         val front = ui.front
         analysisExecutor.execute {
-            session?.begin(now)
+            val upDownIsX = verticalIsX()
+            session?.begin(now, upDownIsX)
             trace?.discard()
-            trace = if (CameraRole.keepTraces(this)) SetTrace.open(this, exercise, hand, front, ui.aspect) else null
+            trace = if (CameraRole.keepTraces(this)) {
+                SetTrace.open(this, exercise, hand, front, ui.aspect, upDownIsX, "[$gravityX,$gravityY,$gravityZ]", lastRotation)
+            } else null
         }
         tones?.startTone(ToneGenerator.TONE_CDMA_HIGH_L, 250)
         publish(CamState.Counting)
@@ -317,6 +346,20 @@ class CameraActivity : ComponentActivity() {
 
     private fun seconds(): Double = (System.nanoTime() - startNanos) / 1e9
 
+    @Volatile private var lastRotation = 90
+
+    /**
+     * Whether the camera buffer's x axis is the real up-and-down. From gravity when the phone stands on a
+     * side (whichever way the screen is locked); from the screen's rotation when it lies flat or gravity is
+     * not known.
+     */
+    private fun verticalIsX(): Boolean {
+        val gx = kotlin.math.abs(gravityX); val gy = kotlin.math.abs(gravityY); val gz = kotlin.math.abs(gravityZ)
+        if (maxOf(gx, gy) < 3f || gz > 2f * maxOf(gx, gy)) return lastRotation % 180 != 0
+        val deviceYIsVertical = gy >= gx
+        return deviceYIsVertical == bufferXAlongDeviceY
+    }
+
     /**
      * Runs on the analysis thread for every camera frame (a frame that arrives while this is busy is
      * skipped). The picture is counted straight away; the hand model gets the frame only when it is free
@@ -326,7 +369,9 @@ class CameraActivity : ComponentActivity() {
         val t = seconds()
         val rotation = image.imageInfo.rotationDegrees
         val upright = if (rotation % 180 == 0) image.width.toFloat() / image.height else image.height.toFloat() / image.width
+        lastRotation = rotation
         val luma = runCatching { shrink(image) }.onFailure { Log.w(TAG, "shrink failed", it) }.getOrNull()
+        val flow = if (luma != null) flowGrid() else null
         if (tracker != null && handBusy.compareAndSet(false, true)) {
             val bitmap = runCatching { image.toBitmap() }.getOrNull()
             val sent = bitmap != null && runCatching {
@@ -342,10 +387,18 @@ class CameraActivity : ComponentActivity() {
         image.close()
         if (luma == null) return
         val reps = session ?: RepSession(upright).also { session = it }
-        val out = reps.picture(t, luma)
-        if (reps.counting) trace?.picture(t - countingFrom, luma)
+        val out = reps.picture(t, luma, flow)
+        if (reps.counting) {
+            trace?.picture(t - countingFrom, luma)
+            if (flow != null) trace?.flow(t - countingFrom, flow)
+        }
         frames++
         show(out, upright)
+        if (flow != null && t - lastViewSentAt >= VIEW_EVERY_SEC && CamHub.listeners.value > 0) {
+            lastViewSentAt = t
+            val tiles = reps.weightTiles()?.let { w -> ByteArray(w.size) { (w[it] * 255.0).toInt().coerceIn(0, 255).toByte() } } ?: ByteArray(0)
+            CamHub.events.tryEmit(CamEvent.View(((rotation % 360 + 360) % 360) / 90, ui.front, flow, tiles))
+        }
     }
 
     /** The hand model's answer for the frame taken at [t]. Analysis thread. */
@@ -404,7 +457,13 @@ class CameraActivity : ComponentActivity() {
 
     private val sums = IntArray(RepFeatures.GRID_DIM)
     private val counts = IntArray(RepFeatures.GRID_DIM)
+    private val flowSums = IntArray(WeightTuning.FLOW_DIM)
+    private val flowCounts = IntArray(WeightTuning.FLOW_DIM)
     private var row = ByteArray(0)
+
+    /** The frame [shrink] just read, at [WeightTuning.FLOW_W]×[WeightTuning.FLOW_H]: for following the weight. */
+    private fun flowGrid(): ByteArray =
+        ByteArray(WeightTuning.FLOW_DIM) { i -> if (flowCounts[i] == 0) 0 else (flowSums[i] / (flowCounts[i] * 256)).toByte() }
 
     /**
      * The frame as [RepFeatures.GRID_W]×[RepFeatures.GRID_H] brightness values, each the average of every
@@ -421,20 +480,28 @@ class CameraActivity : ComponentActivity() {
         val gw = RepFeatures.GRID_W
         val gh = RepFeatures.GRID_H
         if (row.size < w * step) row = ByteArray(w * step)
-        sums.fill(0); counts.fill(0)
+        sums.fill(0); counts.fill(0); flowSums.fill(0); flowCounts.fill(0)
+        val fw = WeightTuning.FLOW_W
+        val fh = WeightTuning.FLOW_H
         val column = IntArray(w) { x -> x * gw / w }
+        val flowColumn = IntArray(w) { x -> x * fw / w }
         for (y in 0 until h) {
             buffer.position(y * stride)
             buffer.get(row, 0, minOf(w * step, buffer.remaining()))
             val base = (y * gh / h) * gw
+            val flowBase = (y * fh / h) * fw
             var o = 0
             for (x in 0 until w) {
                 val r = row[o].toInt() and 0xFF
                 val g = row[o + 1].toInt() and 0xFF
                 val b = row[o + 2].toInt() and 0xFF
+                val grey = r * 77 + g * 150 + b * 29
                 val cell = base + column[x]
-                sums[cell] += r * 77 + g * 150 + b * 29
+                sums[cell] += grey
                 counts[cell]++
+                val flowCell = flowBase + flowColumn[x]
+                flowSums[flowCell] += grey
+                flowCounts[flowCell]++
                 o += step
             }
         }
@@ -447,6 +514,7 @@ class CameraActivity : ComponentActivity() {
         private const val BY_LINK = "byLink"
         private const val FRAME_EVERY_SEC = 0.1
         private const val STATUS_EVERY_SEC = 2.0
+        private const val VIEW_EVERY_SEC = 1.0
         private const val ALONE_CLOSE_MS = 90_000L
 
         fun intent(context: Context, byLink: Boolean): Intent =

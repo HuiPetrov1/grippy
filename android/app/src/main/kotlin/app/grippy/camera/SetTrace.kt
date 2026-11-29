@@ -23,10 +23,12 @@ import java.util.Locale
 
 /**
  * One file pair per set in `Android/data/app.grippy/files/traces/`:
- * - `<stamp>.bin` (version 3): records in the order the counter got them, big-endian. A picture: kind 0
+ * - `<stamp>.bin` (version 4): records in the order the counter got them, big-endian. A picture: kind 0
  *   (1 byte), seconds into the set (float64), 768 brightness bytes. Hands: kind 1, seconds into the set of
  *   the frame they were found in (float64), how many (1 byte, 0…2), 42 float32 each (x0, y0 … x20, y20).
- *   `eval.py --bin3` in the counting lab replays it exactly as the phone counted.
+ *   The same picture for the weight counter: kind 2, seconds into the set (float64), 64×48 brightness bytes
+ *   in the camera buffer's orientation. `eval.py --bin3` in the counting lab replays it exactly as the
+ *   phone counted (version 3 had no kind 2).
  * - `<stamp>.json`: the exercise, the hand, and what was counted.
  */
 class SetTrace private constructor(private val bin: File, private val meta: File, private val head: String) {
@@ -41,6 +43,16 @@ class SetTrace private constructor(private val bin: File, private val meta: File
             stream.writeDouble(t)
             stream.write(luma, 0, RepFeatures.GRID_DIM)
             frames++
+        }
+    }
+
+    fun flow(t: Double, grid: ByteArray) {
+        val stream = out ?: return
+        if (frames >= MAX_FRAMES) return
+        runCatching {
+            stream.writeByte(2)
+            stream.writeDouble(t)
+            stream.write(grid, 0, WeightTuning.FLOW_DIM)
         }
     }
 
@@ -77,16 +89,20 @@ class SetTrace private constructor(private val bin: File, private val meta: File
     }
 
     companion object {
-        private const val KEEP = 40
+        private const val KEEP = 24
         /** Ten minutes at 30 frames a second. */
         private const val MAX_FRAMES = 18_000
 
-        fun open(context: Context, exercise: String, hand: Hand, front: Boolean, aspect: Float): SetTrace? = runCatching {
+        fun open(
+            context: Context, exercise: String, hand: Hand, front: Boolean, aspect: Float,
+            verticalIsX: Boolean = true, gravity: String = "[]", rotation: Int = 0,
+        ): SetTrace? = runCatching {
             val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "traces").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val name = exercise.replace("\\", " ").replace("\"", "'")
-            val head = "\"version\":3,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
-                "\"grid\":[${RepFeatures.GRID_W},${RepFeatures.GRID_H}]"
+            val head = "\"version\":4,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
+                "\"grid\":[${RepFeatures.GRID_W},${RepFeatures.GRID_H}],\"flow\":[${WeightTuning.FLOW_W},${WeightTuning.FLOW_H}]," +
+                "\"verticalIsX\":$verticalIsX,\"gravity\":$gravity,\"rotation\":$rotation"
             SetTrace(File(dir, "$stamp.bin"), File(dir, "$stamp.json"), head)
         }.getOrNull()
 
@@ -98,7 +114,7 @@ class SetTrace private constructor(private val bin: File, private val meta: File
          * The newest [sets] sets in one zip, handed to the share sheet (to send them to whoever tunes the
          * counting). Numbers only, as kept. False when there is nothing to send or it failed.
          */
-        fun share(context: Context, sets: Int = 12): Boolean = runCatching {
+        fun share(context: Context, sets: Int = 8): Boolean = runCatching {
             val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "traces")
             val metas = dir.listFiles { f -> f.name.endsWith(".json") }?.sortedByDescending { it.name }?.take(sets).orEmpty()
             if (metas.isEmpty()) return false

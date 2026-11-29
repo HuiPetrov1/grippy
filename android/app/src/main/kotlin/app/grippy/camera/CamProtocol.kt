@@ -23,8 +23,8 @@ object CamLink {
 
 enum class CamState { Idle, Starting, Framing, Counting, Failed }
 
-/** What the camera is following: a hand it recognises, plain movement, or nothing yet. */
-enum class Tracking { None, Hand, Motion }
+/** What the camera is following: a hand it recognises, plain movement, the weight going up and down, or nothing yet. */
+enum class Tracking { None, Hand, Motion, Weight }
 
 /** Main phone → camera phone. */
 sealed interface CamCommand {
@@ -61,6 +61,22 @@ sealed interface CamEvent {
 
     data class Rep(val count: Int, val mark: RepMark) : CamEvent
 
+    /**
+     * About once a second while the camera is open: what it sees, very small, so the framing can be checked
+     * from the main phone (the camera phone's own screen faces away when its back camera is used), and where
+     * the movement it follows is.
+     */
+    class View(
+        /** Quarter turns clockwise that make [luma] upright (0…3). */
+        val quarters: Int,
+        /** Shown mirrored (the front camera). */
+        val mirror: Boolean,
+        /** [WeightTuning.FLOW_DIM] brightness bytes, row-major, as the camera buffer has them. */
+        val luma: ByteArray,
+        /** [WeightTuning.TILES] bytes, 0…255: how much each tile belongs to the followed movement; empty if none. */
+        val tiles: ByteArray,
+    ) : CamEvent
+
     data class Summary(val durationMs: Int, val tracking: Tracking, val reps: List<RepMark>) : CamEvent
 }
 
@@ -75,6 +91,7 @@ object CamCodec {
     private const val FRAME = 0x82
     private const val REP = 0x83
     private const val SUMMARY = 0x84
+    private const val VIEW = 0x85
     private const val MAX_TEXT = 80
 
     fun encode(command: CamCommand): ByteArray = when (command) {
@@ -115,6 +132,9 @@ object CamCodec {
             .put(event.signal.coerceIn(-100, 100).toByte()).put(event.tracking.ordinal.toByte())
             .put(event.aspect.coerceIn(1, 255).toByte()).put(event.points).array()
         is CamEvent.Rep -> buffer(3 + MARK_BYTES).put(REP.toByte()).putShort(event.count.toShort()).putMark(event.mark).array()
+        is CamEvent.View -> buffer(5 + event.luma.size + event.tiles.size).put(VIEW.toByte())
+            .put((event.quarters and 3).toByte()).put(if (event.mirror) 1 else 0)
+            .putShort(event.luma.size.toShort()).put(event.luma).put(event.tiles).array()
         is CamEvent.Summary -> {
             val b = buffer(8 + event.reps.size * MARK_BYTES).put(SUMMARY.toByte()).putInt(event.durationMs)
                 .put(event.tracking.ordinal.toByte()).putShort(event.reps.size.toShort())
@@ -144,6 +164,12 @@ object CamCodec {
                 CamEvent.Frame(t, count, signal, tracking, aspect, ByteArray(b.remaining()).also { b.get(it) })
             }
             REP -> CamEvent.Rep(b.getShort().toInt() and 0xFFFF, b.readMark())
+            VIEW -> {
+                val quarters = b.get().toInt() and 3
+                val mirror = b.get().toInt() != 0
+                val luma = ByteArray(b.getShort().toInt() and 0xFFFF).also { b.get(it) }
+                CamEvent.View(quarters, mirror, luma, ByteArray(b.remaining()).also { b.get(it) })
+            }
             SUMMARY -> {
                 val duration = b.getInt()
                 val tracking = tracking(b.get())

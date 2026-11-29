@@ -37,13 +37,22 @@ class RepSession(aspect: Float) {
 
     val reps: List<RepMark> get() = counter.reps.map { it.copy(tMs = it.tMs + offsetMs) }
 
-    /** [luma]: the picture shrunk to [RepFeatures.GRID_W]×[RepFeatures.GRID_H] brightness bytes. */
-    fun picture(t: Double, luma: ByteArray): Output {
+    /**
+     * [luma]: the picture shrunk to [RepFeatures.GRID_W]×[RepFeatures.GRID_H] brightness bytes. [flow]: the same
+     * frame at [WeightTuning.FLOW_W]×[WeightTuning.FLOW_H], for following the weight (null: not available).
+     */
+    fun picture(t: Double, luma: ByteArray, flow: ByteArray? = null): Output {
         lastT = maxOf(lastT, t)
         if (!counting) return idle()
         if (firstFrameAt == null) firstFrameAt = t
-        return output(counter.pushPicture(t, luma))
+        val out = counter.pushPicture(t, luma)
+        if (flow == null) return output(out)
+        val both = counter.pushFlow(t, flow)
+        return output(RepCounter.Output(both.count, both.signal, out.newReps + both.newReps, both.source))
     }
+
+    /** Which tiles of the flow picture the followed weight is in (0…1 each), if it is being followed. */
+    fun weightTiles(): DoubleArray? = if (counting) counter.weightTiles() else null
 
     /** The hands the model found in the frame taken at [t] (none is an answer too: no hand there). */
     fun hands(t: Double, found: List<SeenHand>): Output {
@@ -66,6 +75,7 @@ class RepSession(aspect: Float) {
 
     private fun output(out: RepCounter.Output): Output {
         val tracking = when {
+            out.source == RepCounter.Source.Weight -> Tracking.Weight
             !out.source.picture -> Tracking.Hand
             seen.isNotEmpty() && out.count == 0 -> Tracking.Hand
             else -> Tracking.Motion
@@ -76,8 +86,9 @@ class RepSession(aspect: Float) {
         return Output(out.count, (out.signal * 100).toInt(), tracking, out.newReps.map { it.copy(tMs = it.tMs + offset) }, draw)
     }
 
-    fun begin(t: Double) {
-        counter.begin()
+    /** [verticalIsX]: the camera buffer's x axis is the upright picture's vertical (the phone stands upright). */
+    fun begin(t: Double, verticalIsX: Boolean = true) {
+        counter.begin(verticalIsX)
         counting = true
         beganAt = t
         firstFrameAt = null
@@ -86,7 +97,7 @@ class RepSession(aspect: Float) {
     fun end(): CamEvent.Summary {
         val last = counter.end()
         counting = false
-        val tracking = if (last.source.picture) Tracking.Motion else Tracking.Hand
+        val tracking = if (last.source == RepCounter.Source.Weight) Tracking.Weight else if (last.source.picture) Tracking.Motion else Tracking.Hand
         return CamEvent.Summary(((lastT - beganAt) * 1000).toInt().coerceAtLeast(0), tracking, reps)
     }
 }

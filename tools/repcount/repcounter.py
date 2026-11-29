@@ -600,6 +600,493 @@ class Counter:
 
 
 # ---------------------------------------------------------------------------------------------------------
+# The weight: vertical movement measured from the picture (run 5, 2026-11-29)
+# ---------------------------------------------------------------------------------------------------------
+# On the user's real sets no hand was ever found (a strap over the knuckles, the phone a few steps away), so
+# everything hung on the whole-picture counter: it follows ANY change of brightness, has no idea where the
+# movement is or which way it goes, and needs the movement to be a real share of the whole picture's contrast
+# (a small hanging weight was not: a supination set counted 0). What the exercises have in common is a weight
+# hanging from a strap that goes UP AND DOWN. So: measure how far the picture's contents move vertically, tile
+# by tile (FlowField), find the tiles that move together (the weight, the strap, the hand), and count each rise
+# and return of that one number (WeightCounter). Sideways movement (the weight swinging like a pendulum) is
+# not measured at all, and movement anywhere else in the picture does not reach the number.
+FLOW_W, FLOW_H = 64, 48      # the picture for this: 64 x 48 brightness values in the camera buffer's orientation
+FLOW_DIM = FLOW_W * FLOW_H   # (each the average of its 10 x 10 pixels at 640 x 480)
+TILE = 8                     # a tile is 8 x 8 cells; tiles overlap by half
+TILE_STEP = 4
+TILES_X = (FLOW_W - TILE) // TILE_STEP + 1   # 15
+TILES_Y = (FLOW_H - TILE) // TILE_STEP + 1   # 11
+TILES = TILES_X * TILES_Y                    # 165
+FLOW_BLUR = 1          # how many times the picture is blurred (1 2 1) before movement is measured
+FLOW_SD_FLOOR = 4.0    # like GRID_SD_FLOOR: a dark picture's noise is not blown up to full scale
+FLOW_LAMBDA = 0.02     # added to a tile's squared gradients, per cell: a tile without edges reports ~no movement
+FLOW_BIG = 0.7         # cells per frame above which the half-size picture's (coarser, longer-reaching) answer is used
+FLOW_MAX_GAP_SEC = 0.25   # frames further apart than this are not compared (the camera stalled): no movement
+
+W_BUFFER_SEC = 20.0    # as BUFFER_SEC
+W_WINDOW_SEC = 6.0     # as WINDOW_SEC
+W_MIN_RANGE = 0.12     # cells the weight must travel (after removing the window's drift) to be a movement at all
+W_TOGETHER = 0.7       # the followed tiles must move the same way: |sum of their weights| / sum of |weights|.
+                       # A weight being lifted: 0.74-1.0 on every clip and made-up set. A weight only swinging
+                       # sideways reads as its two ends going opposite ways (0.0-0.45), as does a turning plate.
+W_ZIG = 0.3            # a turn counts once the signal has come back this share of the usual swing
+W_RETURN = 0.5         # ...and a rep counts once it has come back this share of its own rise
+W_START = 0.25         # a rep starts when the signal has left its low point by this share of W_ZIG's step
+W_MIN_REP_SEC = 0.25   # a rise and return quicker than this is a shake, not a rep
+W_MAX_REP_SEC = 15.0
+W_MIN_REL_AMP, W_MAX_REL_AMP = 0.4, 2.5   # as MIN_REL_AMP / MAX_REL_AMP
+W_MIN_REL_DUR, W_MAX_REL_DUR = 0.4, 3.0   # a rep lasts 0.4..3 x the usual one (a grinding last rep is slower)
+W_MIN_REL_SHARE = 0.5  # share of all vertical movement in the picture that is the followed movement, during a
+                       # rep: at least half the usual share. Waving the arm about after the weight is down moves
+                       # the picture a lot and the followed tiles little.
+W_GAP_FACTOR = 3.0     # a rep that comes later than this many usual rep-to-rep times (and W_GAP_MIN_SEC) after
+W_GAP_MIN_SEC = 2.5    # the one before is held back until another follows in time: a lone movement after the set
+                       # (the weight put down, the hand taken away) is not a rep.
+W_LEAVE = 2.5          # the followed position goes this many usual swings below where the last rep started, or
+                       # this many above where it peaked: the weight was put down or carried off. Counting
+                       # stops until the same movement (place, size, pace) is seen again, for W_RETURN_REPS
+                       # reps (1.5 also fired on reps riding a slow bob twice their size).
+W_RETURN_REPS = 5      # after the weight left, this many alike reps are needed, not CONFIRM_REPS: an arm waved
+                       # about where the weight hung looks the same to the tiles, but rarely 5 times alike.
+W_SCALES = (1.0, 0.5, 0.25)   # while learning, the usual swing is not known: the window's travel is tried first,
+                       # then half and a quarter of it (reps riding a slow bob of the arm are a fraction of
+                       # the travel). The first that gives CONFIRM_REPS alike reps is used.
+W_SAME_PLACE = 0.5     # "the same place": the tiles' shares of the old and the new movement overlap this much
+                       # (cosine of the absolute weights).
+W_RELEARN_FACTOR = 5.0   # no rep for this many usual rep-to-rep times (and W_RELEARN_MIN_SEC) while something
+W_RELEARN_MIN_SEC = 5.0  # moves: learn again where the movement is (the count is kept).
+
+
+def flow_normalise(grid):
+    """FLOW_DIM brightness bytes -> FLOW_H x FLOW_W floats, mean 0, in units of the picture's contrast."""
+    g = np.asarray(grid, dtype=np.float64).reshape(FLOW_H, FLOW_W)
+    d = g - float(np.sum(g)) / FLOW_DIM
+    sd = max(math.sqrt(float(np.sum(d * d)) / FLOW_DIM), FLOW_SD_FLOOR)
+    d = d / sd
+    for _ in range(FLOW_BLUR):
+        d = _blur(d)
+    return d
+
+
+def _blur(a):
+    """Each value becomes (1 2 1) / 4 of itself and its neighbours, across and then down (the edge value
+    stands in for a missing neighbour). A strap or the edge of a plate is thinner than a cell: unblurred, a
+    sideways swing of it reads as up-and-down movement at its ends."""
+    p = np.pad(a, ((0, 0), (1, 1)), mode="edge")
+    a = 0.25 * p[:, :-2] + 0.5 * p[:, 1:-1] + 0.25 * p[:, 2:]
+    p = np.pad(a, ((1, 1), (0, 0)), mode="edge")
+    return 0.25 * p[:-2, :] + 0.5 * p[1:-1, :] + 0.25 * p[2:, :]
+
+
+def _tile_sums(a, tile, step):
+    """Sum of a over every tile x tile window at the given step -> (rows, cols). (Written with running
+    totals for speed; it is the plain sum of each window.)"""
+    rows = (a.shape[0] - tile) // step + 1
+    cols = (a.shape[1] - tile) // step + 1
+    c = np.zeros((a.shape[0] + 1, a.shape[1] + 1))
+    c[1:, 1:] = np.cumsum(np.cumsum(a, axis=0), axis=1)
+    r0 = np.arange(rows)[:, None] * step
+    c0 = np.arange(cols)[None, :] * step
+    return c[r0 + tile, c0 + tile] - c[r0, c0 + tile] - c[r0 + tile, c0] + c[r0, c0]
+
+
+def _lucas_kanade(prev, cur, tile, step):
+    """How far each tile's contents moved from prev to cur, in cells: (right, down). Least squares on
+    brightness constancy (Lucas-Kanade): gradients of the two pictures' average, their difference in time."""
+    a = 0.5 * (prev + cur)
+    ix = np.zeros_like(a)
+    iy = np.zeros_like(a)
+    ix[:, 1:-1] = (a[:, 2:] - a[:, :-2]) / 2.0
+    iy[1:-1, :] = (a[2:, :] - a[:-2, :]) / 2.0
+    it = cur - prev
+    lam = FLOW_LAMBDA * tile * tile
+    sxx = _tile_sums(ix * ix, tile, step) + lam
+    syy = _tile_sums(iy * iy, tile, step) + lam
+    sxy = _tile_sums(ix * iy, tile, step)
+    sxt = _tile_sums(ix * it, tile, step)
+    syt = _tile_sums(iy * it, tile, step)
+    det = sxx * syy - sxy * sxy
+    return -(syy * sxt - sxy * syt) / det, -(sxx * syt - sxy * sxt) / det
+
+
+def _half(a):
+    """The picture at half size: each value the mean of 2 x 2."""
+    return 0.25 * (a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2])
+
+
+class FlowField:
+    """Per frame: how fast each tile's contents move along the picture's vertical, in cells per second
+    (TILES numbers, row-major over the buffer's tiles). vertical_is_x: the camera buffer's x axis is the upright
+    picture's vertical (a phone standing upright: the buffer is the picture turned a quarter)."""
+
+    def __init__(self, vertical_is_x):
+        self.vertical_is_x = vertical_is_x
+        self.prev = None
+        self.prev_t = None
+
+    def push(self, t, grid):
+        """-> TILES floats, or None for the first frame (nothing to compare with)."""
+        cur = flow_normalise(grid)
+        prev, prev_t = self.prev, self.prev_t
+        self.prev = cur
+        self.prev_t = t
+        if prev is None:
+            return None
+        dt = t - prev_t
+        if dt <= 0 or dt > FLOW_MAX_GAP_SEC:
+            return np.zeros(TILES)
+        uf, vf = _lucas_kanade(prev, cur, TILE, TILE_STEP)
+        uc, vc = _lucas_kanade(_half(prev), _half(cur), TILE // 2, TILE_STEP // 2)
+        # per tile: the fine answer, unless the coarse one says it moved more than FLOW_BIG cells
+        big = np.maximum(np.abs(uc), np.abs(vc)) * 2.0 > FLOW_BIG
+        d = np.where(big, uc * 2.0, uf) if self.vertical_is_x else np.where(big, vc * 2.0, vf)
+        return (d / dt).reshape(-1)
+
+
+class Zig:
+    """Rises and returns of one number: a rep is a rise of at least W_ZIG x the usual swing above the lowest
+    point since the last rep, followed by coming back at least that much and W_RETURN of the rise (of the
+    usual swing, if the rise was bigger: the whole thing may have moved up with it). The level itself does
+    not matter, so a slow drift or sway of the whole thing does not either."""
+
+    def __init__(self):
+        self.rising = False
+        self.low = None; self.low_t = 0.0; self.low_ea = 0.0; self.low_et = 0.0
+        self.high = 0.0
+
+    def step(self, t, y, usual, ea, et):
+        """usual: the usual swing. ea, et: running totals of the followed movement's energy and of all
+        movement's energy.
+        -> None, or the rep that just ended: dict(t, start, amp, dur, share)."""
+        if self.low is None or (not self.rising and y < self.low):
+            self.low = y; self.low_t = t; self.low_ea = ea; self.low_et = et
+            return None
+        delta = W_ZIG * usual
+        if not self.rising:
+            if y <= self.low + W_START * delta:
+                # still down there (resting, or just turning): the rep has not started yet
+                self.low_t = t; self.low_ea = ea; self.low_et = et
+            elif y >= self.low + delta:
+                self.rising = True
+                self.high = y
+            return None
+        if y > self.high:
+            self.high = y
+            return None
+        rise = self.high - self.low
+        if self.high - y < max(delta, W_RETURN * min(rise, usual)):
+            return None
+        ev = dict(t=t, start=self.low_t, amp=rise, dur=t - self.low_t, low=self.low,
+                  share=(ea - self.low_ea) / max(et - self.low_et, EPS))
+        self.rising = False
+        self.low = y; self.low_t = t; self.low_ea = ea; self.low_et = et
+        return ev
+
+
+class WeightCounter:
+    """Counts reps in the tiles' vertical speeds (FlowField). Like Counter: learns which tiles move together
+    (the direction of greatest movement among the tile speeds of the last W_WINDOW_SEC), holds back until
+    CONFIRM_REPS alike reps, then counts each rise and return live."""
+
+    def __init__(self):
+        self.T = []; self.V = []
+        self.last_t = None
+        self.last_learn_at = -math.inf
+        self.free_axis = None
+        self.locked = False
+        self.ever_locked = False
+        self.axis = None; self.scale = 1.0; self.home = 1
+        self.y = 0.0                 # the followed position, cells, rising = away from home
+        self.ea = 0.0; self.et = 0.0
+        self.zig = Zig()
+        self.typ_amp = []; self.typ_dur = []; self.typ_share = []; self.typ_gap = []
+        self.base = 0.0              # where the last counted rep started
+        self.was_axis = None         # the movement that was being counted before counting stopped
+        self.left = False            # ...and it stopped because the weight left
+        self.reps = []
+        self.last_rep_at = -math.inf
+        self.pending = None
+        self.window_range = 0.0      # last learned window's travel, cells
+        self.pv_axis = None; self.pv_scale = 1.0; self.pv_y = 0.0; self.pv_low = 0.0; self.pv_range = 0.0
+
+    @property
+    def count(self):
+        return len(self.reps)
+
+    def signal(self):
+        """-1 (home) .. 1 (the far side) of the followed movement, for display."""
+        if self.locked and self.typ_amp and self.zig.low is not None:
+            typ = median(self.typ_amp[-TYPICAL_OF_LAST:])
+            if typ > 0:
+                return max(-1.0, min(1.0, 2.0 * (self.y - self.zig.low) / typ - 1.0))
+        if self.pv_axis is not None and self.pv_range > 0:
+            return max(-1.0, min(1.0, 2.0 * (self.pv_y - self.pv_low) / self.pv_range - 1.0))
+        return 0.0
+
+    def weights(self):
+        """How much each tile belongs to the followed movement, 0..1 (for showing where it looks)."""
+        a = self.axis if self.locked else self.pv_axis
+        if a is None:
+            return None
+        m = float(np.max(np.abs(a)))
+        return np.abs(a) / m if m > 0 else None
+
+    # ---- per frame ----
+    def push(self, t, v):
+        out = []
+        dt = max(t - self.last_t, 0.0) if self.last_t is not None else 0.0
+        self.last_t = t
+        self.T.append(t); self.V.append(v)
+        while len(self.T) > 2 and t - self.T[0] > W_BUFFER_SEC:
+            self.T.pop(0); self.V.pop(0)
+        if self.locked:
+            q = float(np.dot(self.axis, v))
+            self.y += self.home * q / self.scale * dt
+            self.ea += q * q * dt
+            self.et += float(np.dot(v, v)) * dt
+            typ = median(self.typ_amp[-TYPICAL_OF_LAST:])
+            if self.y < self.base - W_LEAVE * typ or self.y > self.base + (1.0 + W_LEAVE) * typ:
+                self._unlock()           # the weight left: put down, or carried off
+                self.left = True
+            else:
+                out += self._advance(t)
+        elif self.pv_axis is not None:
+            self.pv_y += float(np.dot(self.pv_axis, v)) / self.pv_scale * dt
+        if t - self.last_learn_at >= AXIS_EVERY_SEC and len(self.T) >= MIN_FRAMES:
+            self.last_learn_at = t
+            out += self._learn(t)
+        for r in out:
+            r["emitted_at"] = t
+        return out
+
+    # ---- learning ----
+    def _power_axis(self, W, warm):
+        """Direction of greatest movement among the rows of W (speeds: not centred). Warm start from the
+        last axis; otherwise from the frame with the most movement."""
+        v = warm
+        reseeded = warm is None
+        if v is None:
+            v = Counter._seed(W)
+            if v is None:
+                return None
+        rnd = 0
+        while rnd < POWER_ITERATIONS:
+            nxt = W.T @ (W @ v)
+            norm = math.sqrt(float(np.dot(nxt, nxt)))
+            if norm < EPS:
+                if reseeded:
+                    return None
+                v = Counter._seed(W)
+                if v is None:
+                    return None
+                reseeded = True
+                rnd = 0
+                continue
+            v = nxt / norm
+            rnd += 1
+        return v
+
+    def _series(self, axis, scale, t_from):
+        """The buffered frames after t_from as (t, position, energy on the axis so far, all energy so far)."""
+        out = []
+        y = 0.0; ea = 0.0; et = 0.0
+        lt = None
+        for t, v in zip(self.T, self.V):
+            if t <= t_from:
+                lt = t
+                continue
+            dt = t - lt if lt is not None else 0.0
+            lt = t
+            q = float(np.dot(axis, v))
+            y += q / scale * dt
+            ea += q * q * dt
+            et += float(np.dot(v, v)) * dt
+            out.append((t, y, ea, et))
+        return out
+
+    @staticmethod
+    def _travel(series, t_from):
+        """How far the position travels after t_from once its straight-line drift is taken out
+        (LOW_SHARE..HIGH_SHARE percentiles)."""
+        pts = [(t, y) for t, y, _, _ in series if t >= t_from]
+        n = len(pts)
+        if n < 3:
+            return 0.0
+        tm = sum(p[0] for p in pts) / n
+        ym = sum(p[1] for p in pts) / n
+        stt = sum((p[0] - tm) * (p[0] - tm) for p in pts)
+        sty = sum((p[0] - tm) * (p[1] - ym) for p in pts)
+        slope = sty / stt if stt > 0 else 0.0
+        res = sorted(p[1] - ym - slope * (p[0] - tm) for p in pts)
+        return res[min(n - 1, int(n * HIGH_SHARE))] - res[min(n - 1, int(n * LOW_SHARE))]
+
+    @staticmethod
+    def _alike_run(reps):
+        if not reps:
+            return []
+        run = [reps[-1]]
+        for r in reversed(reps[:-1]):
+            ok = run[0]["start"] - r["t"] <= MAX_GAP_SEC
+            for q in run:
+                if max(r["dur"], q["dur"]) / max(min(r["dur"], q["dur"]), 1e-3) > ALIKE_DUR:
+                    ok = False
+                if max(r["amp"], q["amp"]) / max(min(r["amp"], q["amp"]), 1e-6) > ALIKE_AMP:
+                    ok = False
+            if not ok:
+                break
+            run.insert(0, r)
+        return run
+
+    def _learn(self, t):
+        k0 = 0
+        while self.T[k0] < t - W_WINDOW_SEC:
+            k0 += 1
+        W = np.array(self.V[k0:])
+        if len(W) < MIN_FRAMES:
+            return []
+        v = self._power_axis(W, self.free_axis)
+        if v is None:
+            return []
+        if self.free_axis is not None and float(np.dot(self.free_axis, v)) < 0:
+            v = -v
+        self.free_axis = v
+        scale = float(np.sum(np.abs(v)))
+        if scale <= 0:
+            return []
+        together = abs(float(np.sum(v))) / scale >= W_TOGETHER
+        if not self.locked:
+            if not together:
+                self.pv_axis = None
+                return []
+            return self._try_lock(t, v, scale)
+        typ = median(self.typ_amp[-TYPICAL_OF_LAST:])
+        dot = float(np.dot(v, self.axis))
+        travel = self._travel(self._series(v, scale, t - W_WINDOW_SEC), t - W_WINDOW_SEC)
+        self.window_range = travel
+        if abs(dot) >= AXIS_KEEP_COS and travel >= HOLD_SHARE * typ and together:
+            # the same movement, still going: follow it (the position carries on: it is summed speed)
+            self.axis = v if dot > 0 else -v
+            self.scale = scale
+            return []
+        gap = median(self.typ_gap[-TYPICAL_OF_LAST:]) if self.typ_gap else median(self.typ_dur[-TYPICAL_OF_LAST:])
+        if t - self.last_rep_at > max(W_RELEARN_MIN_SEC, W_RELEARN_FACTOR * gap) and travel >= W_MIN_RANGE:
+            self._unlock()               # something moves and it is not being counted: learn again
+        return []
+
+    def _unlock(self):
+        """Stop counting (the count is kept) until the movement is found again."""
+        self.was_axis = self.axis
+        self.locked = False
+        self.pv_axis = None
+        self.pending = None
+
+    def _try_lock(self, t, v, scale):
+        series = self._series(v, scale, self.last_rep_at)
+        travel = self._travel(series, t - W_WINDOW_SEC)
+        self.window_range = travel
+        if travel < W_MIN_RANGE or not series:
+            self.pv_axis = None
+            return []
+        # preview of the latest movement, for the on-screen signal only
+        self.pv_axis = v; self.pv_scale = scale; self.pv_range = travel
+        self.pv_y = series[-1][1]
+        self.pv_low = min(y for tt, y, _, _ in series if tt >= t - W_WINDOW_SEC)
+        was = median(self.typ_dur[-TYPICAL_OF_LAST:]) if self.typ_dur else None
+        if self.was_axis is not None:
+            # after a break only the movement that was being counted: the same place...
+            a = np.abs(v); b = np.abs(self.was_axis)
+            if float(np.dot(a, b)) / max(math.sqrt(float(np.dot(a, a)) * float(np.dot(b, b))), EPS) < W_SAME_PLACE:
+                return []
+        need = W_RETURN_REPS if self.left else CONFIRM_REPS
+        best = None
+        for share in W_SCALES:
+            usual = share * travel
+            for home in (1, -1):
+                zig = Zig()
+                reps = []
+                for tt, y, ea, et in series:
+                    ev = zig.step(tt, home * y, usual, ea, et)
+                    if ev is not None and W_MIN_REP_SEC <= ev["dur"] <= W_MAX_REP_SEC:
+                        reps.append(ev)
+                run = self._alike_run(reps)
+                if len(run) < need or t - run[-1]["t"] > MAX_GAP_SEC:
+                    continue
+                if median([r["amp"] for r in run]) < W_MIN_RANGE:
+                    continue             # (a smaller scale found wiggles, not reps)
+                if was is not None:
+                    # ...the same pace and the same size
+                    d = median([r["dur"] for r in run])
+                    if max(d, was) / max(min(d, was), 1e-3) > W_MAX_REL_DUR:
+                        continue
+                    a = median([r["amp"] for r in run])
+                    wa = median(self.typ_amp[-TYPICAL_OF_LAST:])
+                    if max(a, wa) / max(min(a, wa), 1e-6) > W_MAX_REL_AMP:
+                        continue
+                if best is None or run[0]["start"] < best[1][0]["start"]:
+                    best = (home, run, zig)
+            if best is not None:
+                break
+        if best is None:
+            return []
+        home, run, zig = best
+        self.locked = True
+        self.ever_locked = True
+        self.axis = v; self.scale = scale; self.home = home
+        self.zig = zig
+        self.y = home * series[-1][1]; self.ea = series[-1][2]; self.et = series[-1][3]
+        self.base = run[-1]["low"]
+        self.pending = None
+        self.left = False
+        out = []
+        for r in run:
+            self.typ_amp.append(r["amp"]); self.typ_dur.append(r["dur"]); self.typ_share.append(r["share"])
+            if self.reps:
+                self.typ_gap.append(r["t"] - self.last_rep_at)
+            out.append(self._emit(r))
+        return out
+
+    # ---- counting ----
+    def _emit(self, r):
+        typ = median(self.typ_amp[-TYPICAL_OF_LAST:]) if self.typ_amp else r["amp"]
+        rep = dict(t=r["t"], dur=min(r["t"] - self.last_rep_at, r["dur"]), active=r["dur"],
+                   amp=r["amp"] / typ if typ > 0 else 0.0)
+        self.reps.append(rep)
+        self.last_rep_at = r["t"]
+        return rep
+
+    def _advance(self, t):
+        typ_a = median(self.typ_amp[-TYPICAL_OF_LAST:])
+        ev = self.zig.step(t, self.y, typ_a, self.ea, self.et)
+        if ev is None:
+            return []
+        typ_d = median(self.typ_dur[-TYPICAL_OF_LAST:])
+        typ_s = median(self.typ_share[-TYPICAL_OF_LAST:])
+        if ev["dur"] < max(W_MIN_REP_SEC, W_MIN_REL_DUR * typ_d) or ev["dur"] > min(W_MAX_REP_SEC, W_MAX_REL_DUR * typ_d):
+            return []
+        if not (W_MIN_REL_AMP * typ_a <= ev["amp"] <= W_MAX_REL_AMP * typ_a):
+            return []
+        if ev["share"] < W_MIN_REL_SHARE * typ_s:
+            return []
+        gap = median(self.typ_gap[-TYPICAL_OF_LAST:]) if self.typ_gap else typ_d
+        wait = max(W_GAP_MIN_SEC, W_GAP_FACTOR * gap)
+        if self.pending is not None:
+            first = self.pending
+            self.pending = None
+            if ev["t"] - first["t"] <= wait:
+                return [self._count(first), self._count(ev)]
+        if ev["t"] - self.last_rep_at > wait:
+            self.pending = ev            # a lone movement after a break: wait for the next one
+            return []
+        return [self._count(ev)]
+
+    def _count(self, ev):
+        self.base = ev["low"]
+        self.typ_amp.append(ev["amp"]); self.typ_dur.append(ev["dur"]); self.typ_share.append(ev["share"])
+        self.typ_gap.append(ev["t"] - self.last_rep_at)
+        return self._emit(ev)
+
+
+# ---------------------------------------------------------------------------------------------------------
 # Two hand tracks
 # ---------------------------------------------------------------------------------------------------------
 class HandTracks:
@@ -677,12 +1164,14 @@ class Output:
         self.source = source
 
 
-SOURCES = ("picture", "hand A", "hand B", "picture fast", "hand A fast", "hand B fast")
+SOURCES = ("picture", "hand A", "hand B", "picture fast", "hand A fast", "hand B fast", "weight")
+WEIGHT = 6   # index of the weight counter among the sources
 
 
 class RepCounter:
-    def __init__(self, aspect=0.75):
+    def __init__(self, aspect=0.75, vertical_is_x=True):
         self.aspect = aspect
+        self.vertical_is_x = vertical_is_x   # see FlowField
         self.begin()
 
     def begin(self):
@@ -694,6 +1183,8 @@ class RepCounter:
                          Counter(HAND_DIM, HAND_MIN_RANGE, FAST),
                          Counter(HAND_DIM, HAND_MIN_RANGE, FAST)]
         self.high_pass = [HighPass(), HighPass(), HighPass()]
+        self.flow = FlowField(self.vertical_is_x)
+        self.weight = WeightCounter()
         self.tracks = HandTracks(self.aspect)
         self.t0 = None
         self.t_last = 0.0
@@ -704,10 +1195,27 @@ class RepCounter:
     def _to_rep(self, r):
         return Rep(int(round(r["t"] * 1000)), int(round(r["dur"] * 1000)), int(round(r["amp"] * 100)))
 
+    def _leader(self):
+        return self.weight if self.lead == WEIGHT else self.counters[self.lead]
+
     def _report(self):
-        """Count = highest count of the counters allowed to lead (a fast one only with FAST_MIN_LEAD reps,
+        """Once the weight counter has found its movement in this set, the count is its count and nothing
+        else's (what was reported before is replaced by its reps). Until then, as before run 5:
+        count = highest count of the counters allowed to lead (a fast one only with FAST_MIN_LEAD reps,
         FAST_RATIO x the best slow count and an even rhythm). The leader changes only when another counter has
         MORE reps (ties keep the current one). Reps beyond what was already reported come from the leader."""
+        if self.weight.ever_locked:
+            if self.lead != WEIGHT:
+                self.lead = WEIGHT
+                self.reps = []
+                self.reported_count = 0
+            new = []
+            while self.reported_count < self.weight.count:
+                r = self._to_rep(self.weight.reps[self.reported_count])
+                self.reps.append(r)
+                new.append(r)
+                self.reported_count += 1
+            return new
         best = self.lead
         slow_best = max(c.count for c in self.counters[:3])
         for i, c in enumerate(self.counters):
@@ -726,10 +1234,13 @@ class RepCounter:
         return new
 
     def _signal(self):
-        lead = self.counters[self.lead]
+        lead = self._leader()
         if lead.locked or lead.count > 0:
             return lead.signal()
-        # nothing counted yet: show whichever signal moves most clearly above its threshold (display only)
+        # nothing counted yet: the weight's movement if it sees one, else whichever signal moves most clearly
+        # above its threshold (display only)
+        if self.weight.pv_axis is not None:
+            return self.weight.signal()
         best = None
         for c in self.counters:
             if c.pv_axis is not None and (best is None or c.moving_ratio > best.moving_ratio):
@@ -763,6 +1274,15 @@ class RepCounter:
         new = self._report()
         return Output(self.reported_count, self._signal(), new, SOURCES[self.lead])
 
+    def push_flow(self, t, grid):
+        """One frame's 64 x 48 picture (FLOW_DIM bytes) for the weight counter."""
+        ts = self._time(t)
+        v = self.flow.push(ts, grid)
+        if v is not None:
+            self.weight.push(ts, v)
+        new = self._report()
+        return Output(self.reported_count, self._signal(), new, SOURCES[self.lead])
+
     def push(self, t, hands, grid):
         """One frame: the picture and the hands found in it."""
         a = self.push_picture(t, grid)
@@ -776,5 +1296,5 @@ class RepCounter:
         for c in self.counters:
             c.finish(self.t_last)
         new = self._report()
-        self.reps = [self._to_rep(r) for r in self.counters[self.lead].reps]
+        self.reps = [self._to_rep(r) for r in self._leader().reps]
         return Output(self.reported_count, 0.0, new, SOURCES[self.lead])

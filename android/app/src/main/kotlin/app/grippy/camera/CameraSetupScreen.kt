@@ -188,7 +188,7 @@ fun CameraSetupScreen(modifier: Modifier = Modifier) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Keep each set's measurements", style = textStyle(15.5.sp, FontWeight.SemiBold, c.text))
-                        Text("Hand positions and a tiny brightness map per frame, never photos or video. Used to check and tune the counting.",
+                        Text("Hand positions and tiny brightness maps per frame (64×48 at most), never photos or video. Used to check and tune the counting.",
                             style = textStyle(13.sp, FontWeight.Normal, c.text2))
                     }
                     Switch(keep, { keep = it; CameraRole.setKeepTraces(context, it) }, colors = SwitchDefaults.colors(checkedTrackColor = c.blue))

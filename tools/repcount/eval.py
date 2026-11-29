@@ -6,7 +6,9 @@ usage:
   eval.py --expected      also (re)write expected/<clip>.json from the base variant
   eval.py --bin FILE.bin [aspect]   replay one phone trace (current v1 format) and print its reps
   eval.py --bin2 FILE.bin [aspect]  same for the v2 format (all hands; see read_phone_bin2)
-  eval.py --bin3 FILE.bin [aspect]  the current v3 format: pictures and hands as the phone counted them
+  eval.py --bin3 FILE.bin [aspect]  the current format (v3 and v4): pictures, hands and (v4) the 64x48 picture for
+                                    the weight counter, as the phone counted them. Reads FILE.json next to it
+                                    for which way is up. Add --old to leave the weight counter out.
 
 Variants: base (15 fps, 640-wide source), q320 (picture shrunk to 320 wide before the hand detector),
 drop5 (every 5th frame dropped), ramp (brightness 1.0 -> 0.55 -> 1.30, auto-exposure stress), pause
@@ -92,7 +94,7 @@ def replay(tr, keep_signal=False):
     reported_at += [float(tr["t"][-1])] * len(o.new_reps)
     return dict(count=rc.reported_count, reps=[r.as_list() for r in rc.reps], source=R.SOURCES[rc.lead],
                 reported_at=reported_at, signal=sig, frame_source=src,
-                per_signal_counts=[c.count for c in rc.counters])
+                per_signal_counts=[c.count for c in rc.counters] + [rc.weight.count])
 
 
 def match(true_t, got_t, tol=MATCH_TOL):
@@ -152,12 +154,16 @@ def read_phone_bin2(path, aspect=0.75):
     return dict(t=t, n_hands=nh, hands=hands, grid=grid, aspect=aspect)
 
 
-def replay_phone_bin3(path, aspect=0.75):
-    """Phone trace v3 (SetTrace.kt), big-endian records in the order the phone's counter got them:
+def replay_phone_bin3(path, aspect=0.75, weight=True):
+    """Phone trace v3 / v4 (SetTrace.kt), big-endian records in the order the phone's counter got them:
     kind 0 = picture: float64 t, 768 uint8; kind 1 = hands: float64 t (of the frame they were found in),
-    uint8 n, n x 42 float32. Replayed through push_picture / push_hands exactly as on the phone."""
+    uint8 n, n x 42 float32; kind 2 (v4) = the picture for the weight counter: float64 t, 64 x 48 uint8.
+    Replayed through push_picture / push_hands / push_flow exactly as on the phone."""
     data = open(path, "rb").read()
-    rc = R.RepCounter(aspect)
+    meta = {}
+    if os.path.exists(path[:-4] + ".json"):
+        meta = json.load(open(path[:-4] + ".json"))
+    rc = R.RepCounter(aspect, bool(meta.get("verticalIsX", True)))
     rc.begin()
     o = 0; pictures = 0; looks = 0; found = 0; reported_at = []; t = 0.0
     while o < len(data):
@@ -169,6 +175,11 @@ def replay_phone_bin3(path, aspect=0.75):
             hands = [np.array(struct.unpack_from(">42f", data, o + 168 * k), np.float32) for k in range(n)]
             o += 168 * n
             out = rc.push_hands(t, hands); looks += 1; found += n > 0
+        elif kind == 2:
+            grid = np.frombuffer(data, np.uint8, R.FLOW_DIM, o); o += R.FLOW_DIM
+            if not weight:
+                continue
+            out = rc.push_flow(t, grid)
         else:
             raise ValueError(f"unknown record {kind} at byte {o - 9}")
         reported_at += [t] * len(out.new_reps)
@@ -178,11 +189,12 @@ def replay_phone_bin3(path, aspect=0.75):
 
 def main(args):
     if args and args[0] == "--bin3":
-        aspect = float(args[2]) if len(args) > 2 else 0.75
-        rc, pictures, looks, found, t = replay_phone_bin3(args[1], aspect)
-        print(f"{args[1]}: {t:.1f} s, pictures {pictures} ({pictures / max(t, 1e-9):.1f}/s), hand looks {looks} "
+        rest = [a for a in args[1:] if not a.startswith("--")]
+        aspect = float(rest[1]) if len(rest) > 1 else 0.75
+        rc, pictures, looks, found, t = replay_phone_bin3(rest[0], aspect, weight="--old" not in args)
+        print(f"{rest[0]}: {t:.1f} s, pictures {pictures} ({pictures / max(t, 1e-9):.1f}/s), hand looks {looks} "
               f"({looks / max(t, 1e-9):.1f}/s, a hand in {found}), count {rc.reported_count} via {R.SOURCES[rc.lead]} "
-              f"(per counter {[c.count for c in rc.counters]})")
+              f"(per counter {[c.count for c in rc.counters] + [rc.weight.count]})")
         for rep in rc.reps:
             print(f"  rep finish {rep.finish_ms / 1000:7.2f} s  duration {rep.duration_ms} ms  amplitude {rep.amplitude_pct}%")
         return

@@ -638,12 +638,12 @@ class HandTracks(private val aspect: Double) {
  * counts at all, and quick small reps on top of slower movement only show once the slow movement is removed.
  * The picture can come every frame and the hands less often ([pushPicture], [pushHands]).
  */
-class RepCounter(private val aspect: Double) {
+class RepCounter(private val aspect: Double, private var verticalIsX: Boolean = true) {
     enum class Source(val fast: Boolean) {
-        Picture(false), HandA(false), HandB(false), PictureFast(true), HandAFast(true), HandBFast(true);
+        Picture(false), HandA(false), HandB(false), PictureFast(true), HandAFast(true), HandBFast(true), Weight(false);
 
         /** Whether this follows the picture rather than a hand. */
-        val picture: Boolean get() = this == Picture || this == PictureFast
+        val picture: Boolean get() = this == Picture || this == PictureFast || this == Weight
     }
 
     class Output(val count: Int, val signal: Double, val newReps: List<RepMark>, val source: Source)
@@ -651,6 +651,8 @@ class RepCounter(private val aspect: Double) {
     private var counters = newCounters()
     private var highPass = List(3) { HighPass() }
     private var tracks = HandTracks(aspect)
+    private var flow = FlowField(verticalIsX)
+    private var weight = WeightCounter()
     private var t0: Double? = null
     private var tLast = 0.0
     private var lead = 0
@@ -658,7 +660,10 @@ class RepCounter(private val aspect: Double) {
     private var reported = 0
 
     /** Reps per signal, for checking. */
-    val perSignal: List<Int> get() = counters.map { it.count }
+    val perSignal: List<Int> get() = counters.map { it.count } + weight.count
+
+    /** How much each tile of the 64×48 picture belongs to the movement the weight counter follows (0…1), if any. */
+    fun weightTiles(): DoubleArray? = weight.weights()
 
     private fun newCounters() = listOf(
         SignalCounter(RepTuning.GRID_DIM, RepTuning.PICTURE_MIN_RANGE),
@@ -669,11 +674,17 @@ class RepCounter(private val aspect: Double) {
         SignalCounter(RepTuning.HAND_DIM, RepTuning.HAND_MIN_RANGE, RepKind.Fast),
     )
 
-    /** Start a set; everything learned before is forgotten. Times count from the first [push] after this. */
-    fun begin() {
+    /**
+     * Start a set; everything learned before is forgotten. Times count from the first [push] after this.
+     * [verticalIsX]: the camera buffer's x axis is the upright picture's vertical (see [FlowField]).
+     */
+    fun begin(verticalIsX: Boolean = this.verticalIsX) {
+        this.verticalIsX = verticalIsX
         counters = newCounters()
         highPass = List(3) { HighPass() }
         tracks = HandTracks(aspect)
+        flow = FlowField(verticalIsX)
+        weight = WeightCounter()
         t0 = null; tLast = 0.0; lead = 0
         reps.clear(); reported = 0
     }
@@ -687,6 +698,18 @@ class RepCounter(private val aspect: Double) {
      * count and an even rhythm: removing the trend also splits slow reps into bumps.
      */
     private fun report(): List<RepMark> {
+        // Once the weight counter has found its movement in this set, the count is its count and nothing
+        // else's (what was reported before is replaced by its reps).
+        if (weight.everLocked) {
+            if (lead != WEIGHT) { lead = WEIGHT; reps.clear(); reported = 0 }
+            val out = ArrayList<RepMark>()
+            while (reported < weight.count) {
+                val mark = toMark(weight.reps[reported])
+                reps.add(mark); out.add(mark)
+                reported++
+            }
+            return out
+        }
         var best = lead
         var slowBest = 0
         for (i in 0 until 3) slowBest = max(slowBest, counters[i].count)
@@ -707,9 +730,12 @@ class RepCounter(private val aspect: Double) {
     }
 
     private fun signal(): Double {
+        if (lead == WEIGHT) return weight.signal()
         val leader = counters[lead]
         if (leader.locked || leader.count > 0) return leader.signal()
-        // Nothing counted yet: show whichever signal moves most clearly (display only).
+        // Nothing counted yet: the weight's movement if it sees one, else whichever signal moves most
+        // clearly (display only).
+        if (weight.pvAxis != null) return weight.signal()
         var best: SignalCounter? = null
         for (c in counters) if (c.pvAxis != null && (best == null || c.movingRatio > best.movingRatio)) best = c
         return best?.signal() ?: 0.0
@@ -745,6 +771,14 @@ class RepCounter(private val aspect: Double) {
         return Output(reported, signal(), new, Source.entries[lead])
     }
 
+    /** One frame's 64×48 picture ([WeightTuning.FLOW_DIM] bytes, the camera buffer's orientation) for the weight counter. */
+    fun pushFlow(t: Double, grid: ByteArray): Output {
+        val ts = time(t)
+        flow.push(ts, grid)?.let { weight.push(ts, it) }
+        val new = report()
+        return Output(reported, signal(), new, Source.entries[lead])
+    }
+
     /** Where the set stands, without a new frame. */
     fun current(): Output = Output(reported, signal(), emptyList(), Source.entries[lead])
 
@@ -763,7 +797,12 @@ class RepCounter(private val aspect: Double) {
         for (c in counters) c.finish(tLast)
         val new = report()
         reps.clear()
-        counters[lead].reps.mapTo(reps) { toMark(it) }
+        (if (lead == WEIGHT) weight.reps else counters[lead].reps).mapTo(reps) { toMark(it) }
         return Output(reported, 0.0, new, Source.entries[lead])
+    }
+
+    private companion object {
+        /** The weight counter's place among the sources. */
+        val WEIGHT = Source.Weight.ordinal
     }
 }
