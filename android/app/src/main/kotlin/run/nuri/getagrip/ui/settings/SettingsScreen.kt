@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeMute
@@ -115,6 +116,7 @@ import run.nuri.getagrip.ui.theme.rememberReduceMotion
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_GAUGE_PICKER = "gauge-picker"
 private const val ROUTE_CAMERA = "camera-phone"
+private const val ROUTE_FITBOARD = "fitboard"
 
 /// The Settings tab: what the gauge is doing, a door to choosing one, and the statements the
 /// app owes whoever is using it.
@@ -153,6 +155,9 @@ fun SettingsScreen(
                 onOpenCamera = dropUnlessResumed {
                     nav.navigate(ROUTE_CAMERA) { launchSingleTop = true }
                 },
+                onOpenFitboard = dropUnlessResumed {
+                    nav.navigate(ROUTE_FITBOARD) { launchSingleTop = true }
+                },
             )
         }
         // Grippy: a second phone as a rep-counting camera.
@@ -160,6 +165,13 @@ fun SettingsScreen(
             val back = dropUnlessResumed { nav.popBackStack(ROUTE_SETTINGS, inclusive = false) }
             InnerScreen(title = "Camera phone", onBack = back) { padding ->
                 app.grippy.camera.CameraSetupScreen(Modifier.padding(padding))
+            }
+        }
+        // Grippy: the TV dashboard the measurements are sent to.
+        composable(ROUTE_FITBOARD) {
+            val back = dropUnlessResumed { nav.popBackStack(ROUTE_SETTINGS, inclusive = false) }
+            InnerScreen(title = "TV dashboard", onBack = back) { padding ->
+                app.grippy.fitboard.FitboardSetupScreen(Modifier.padding(padding))
             }
         }
         composable(ROUTE_GAUGE_PICKER) {
@@ -178,6 +190,7 @@ private fun SettingsRoot(
     onBack: (() -> Unit)?,
     onOpenGaugePicker: () -> Unit,
     onOpenCamera: () -> Unit,
+    onOpenFitboard: () -> Unit = {},
 ) {
     val palette = LocalGripPalette.current
     val device = LocalDeviceStore.current
@@ -253,6 +266,13 @@ private fun SettingsRoot(
                     title = "Camera phone",
                     subtitle = if (app.grippy.camera.CameraRole.isCamera(context)) "This phone is the camera" else "Count reps with a second phone",
                     onClick = onOpenCamera,
+                )
+                NavRow(
+                    icon = Icons.Outlined.Tv,
+                    iconTint = palette.bleu,
+                    title = "TV dashboard",
+                    subtitle = if (app.grippy.fitboard.Fitboard.link(context) != null) "Sending your sets to your Fitboard" else "Show your training on a TV",
+                    onClick = onOpenFitboard,
                 )
             }
 

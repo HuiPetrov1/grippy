@@ -4,6 +4,7 @@
 
 package app.grippy.measure
 
+import app.grippy.fitboard.Fitboard
 import android.content.Context
 import android.os.Build
 import androidx.compose.runtime.Composable
@@ -251,6 +252,7 @@ class MeasureStore(private val db: MeasureDatabase) {
 
     /** The exercises as stored right now (not the screen's copy, which starts empty). */
     suspend fun currentExercises(): List<ExerciseEntity> = dao.exercises().first()
+    suspend fun allMeasurements(): List<MeasurementEntity> = dao.measurements().first()
 
     suspend fun addExercise(name: String, folderId: Long?): Long =
         dao.insert(ExerciseEntity(name = name.trim(), folderId = folderId))
@@ -282,7 +284,10 @@ object MeasureStores {
         } else {
             Room.databaseBuilder(app, MeasureDatabase::class.java, "grippy-measure.db").addMigrations(MEASURE_MIGRATION_1_2, MEASURE_MIGRATION_2_3, MEASURE_MIGRATION_3_4)
         }
-        return MeasureStore(builder.build()).also { store = it; owner = app }
+        return MeasureStore(builder.build()).also {
+            store = it; owner = app
+            Fitboard.start(app, it)
+        }
     }
 }
 
