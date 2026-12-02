@@ -17,6 +17,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.delay
 import android.os.SystemClock
 import androidx.compose.runtime.mutableLongStateOf
@@ -601,15 +607,84 @@ private fun TrackingPill(tracking: Tracking, counting: Boolean) {
  */
 @Composable
 private fun SeenCard(run: RepRun, modifier: Modifier = Modifier) {
-    Box(modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF101114)), contentAlignment = Alignment.Center) {
-        val view = run.view
+    var picking by remember { mutableStateOf(false) }
+    val view = run.view
+    Box(
+        modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF101114)).clickable(enabled = view != null) { picking = true },
+        contentAlignment = Alignment.Center,
+    ) {
         if (view != null) CameraThumb(view, Modifier.fillMaxSize())
         if (run.seen == null) {
             if (view == null) Text("Camera view", style = textStyle(11.sp, FontWeight.Medium, Color(0x80FFFFFF)))
         } else {
             HandOverlay(run.seen, run.aspect, if (run.tracking == Tracking.Hand) RepGreen else RepAmber, Modifier.fillMaxSize().padding(if (view == null) 6.dp else 0.dp), strokeDp = 2f)
         }
+        if (view != null) {
+            Text(
+                "Tap to pick", style = textStyle(9.sp, FontWeight.SemiBold, Color.White), textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).padding(vertical = 2.dp),
+            )
+        }
     }
+    if (picking) PickWeightDialog(run) { picking = false }
+}
+
+/**
+ * The camera's picture, large, to point at the weight: the camera phone then follows only what was tapped
+ * ([CamCommand.Pick]) until it is moved. For when the green patch sits on something that is not the plates.
+ */
+@Composable
+private fun PickWeightDialog(run: RepRun, onDismiss: () -> Unit) {
+    val c = measureColors()
+    val context = LocalContext.current
+    val camera = remember { CamClient.get(context) }
+    var tapped by remember { mutableStateOf<Offset?>(null) }
+    var sent by remember { mutableStateOf<Boolean?>(null) }
+    val older = camera.status?.protocol?.let { it < 4 } == true
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        title = { Text("Tap your weight") },
+        text = {
+            Column {
+                val view = run.view
+                if (view != null) {
+                    val turned = view.quarters % 2 == 1
+                    val across = if (turned) WeightTuning.FLOW_H else WeightTuning.FLOW_W
+                    val down = if (turned) WeightTuning.FLOW_W else WeightTuning.FLOW_H
+                    val mirror = view.mirror
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(across.toFloat() / down).clip(RoundedCornerShape(12.dp)).background(Color(0xFF101114))
+                            .pointerInput(mirror) {
+                                detectTapGestures { at ->
+                                    val u = (at.x / size.width).coerceIn(0f, 1f)
+                                    val v = (at.y / size.height).coerceIn(0f, 1f)
+                                    tapped = at
+                                    // The camera's own picture is not mirrored; the one shown here is, for the front camera.
+                                    sent = camera.send(CamCommand.Pick(if (mirror) 1 - u else u, v))
+                                }
+                            },
+                    ) {
+                        CameraThumb(view, Modifier.fillMaxSize())
+                        tapped?.let { at ->
+                            Canvas(Modifier.fillMaxSize()) { drawCircle(Color.White, radius = 14.dp.toPx(), center = at, style = Stroke(width = 3.dp.toPx())) }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                Text(
+                    when {
+                        view == null -> "No picture from the camera phone yet."
+                        older -> "The camera phone has an older Grippy that cannot do this: open Grippy on it and accept the update."
+                        sent == true -> "Locked on what you tapped: the green moves there within a second. Tap again if it is off. It stays locked until the camera is moved."
+                        sent == false -> "The camera phone is not connected right now."
+                        else -> "Green is what the camera follows. If that is not your plates, tap them here: it then follows only what you tapped, until the camera is moved."
+                    },
+                    style = textStyle(13.5.sp, FontWeight.Normal, c.text2),
+                )
+            }
+        },
+    )
 }
 
 /** The camera's small picture, upright, fitted into the box, with the followed tiles tinted. */

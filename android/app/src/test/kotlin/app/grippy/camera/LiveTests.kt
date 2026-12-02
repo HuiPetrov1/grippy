@@ -239,6 +239,11 @@ class TvHandoverTests {
         assertEquals(listOf(0x03, Hand.Left.ordinal), CamCodec.encode(CamCommand.Begin(Hand.Left)).map { it.toInt() })
         assertEquals(listOf(0x04), CamCodec.encode(CamCommand.End).map { it.toInt() })
         assertEquals(CamCommand.Wake(false, "Curl"), CamCodec.decodeCommand(CamCodec.encode(CamCommand.Wake(false, "Curl"))))
-        assertEquals(3, CamLink.PROTOCOL)   // 3 only marks the app's generation: no message changed
+        assertEquals(4, CamLink.PROTOCOL)   // 4: the main phone can point at the weight (Pick)
+        val pick = CamCommand.Pick(0.25f, 0.8f)
+        val back = CamCodec.decodeCommand(CamCodec.encode(pick)) as CamCommand.Pick
+        assertEquals(0.25f, back.u, 1e-4f)
+        assertEquals(0.8f, back.v, 1e-4f)
+        assertEquals(1f, (CamCodec.decodeCommand(CamCodec.encode(CamCommand.Pick(7f, -3f))) as CamCommand.Pick).u, 0f)
     }
 }

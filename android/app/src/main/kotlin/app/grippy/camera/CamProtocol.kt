@@ -22,7 +22,7 @@ object CamLink {
      * sends its sets for tuning, so the main phone can say when the camera phone still runs an older Grippy (on
      * 2 Dec 2026 a whole session went to an old camera app, counting nothing, with no hint why).
      */
-    const val PROTOCOL = 3
+    const val PROTOCOL = 4
     /** Bytes of one hand in a [CamEvent.Frame]: 21 points, x and y, one byte each. */
     const val HAND_BYTES = 42
 }
@@ -59,6 +59,12 @@ sealed interface CamCommand {
         val index: Int, val of: Int,
         val countdownMs: Int = 0,
     ) : CamCommand
+    /**
+     * "The weight is here": the person tapped it in the camera's small picture ([CamEvent.View]). ([u], [v]): 0…1 from
+     * the left and the top of the upright picture as the camera has it (not mirrored). From then on only that is
+     * followed and counted, until the camera is moved. Protocol 4.
+     */
+    data class Pick(val u: Float, val v: Float) : CamCommand
 }
 
 /** Camera phone → main phone. */
@@ -110,6 +116,7 @@ object CamCodec {
     private const val SLEEP = 0x05
     private const val TV = 0x06
     private const val INFO = 0x07
+    private const val PICK = 0x08
     private const val MAX_LINK = 240
     private const val STATUS = 0x81
     private const val FRAME = 0x82
@@ -140,6 +147,8 @@ object CamCodec {
                 .putShort(command.index.coerceIn(0, 65_535).toShort()).putShort(command.of.coerceIn(0, 65_535).toShort())
                 .putInt(command.countdownMs.coerceAtLeast(0)).array()
         }
+        is CamCommand.Pick -> buffer(5).put(PICK.toByte())
+            .putShort((command.u.coerceIn(0f, 1f) * 65_535).toInt().toShort()).putShort((command.v.coerceIn(0f, 1f) * 65_535).toInt().toShort()).array()
     }
 
     fun decodeCommand(bytes: ByteArray): CamCommand? = runCatching {
@@ -167,6 +176,7 @@ object CamCodec {
                 val of = b.getShort().toInt() and 0xFFFF
                 CamCommand.Info(String(name, Charsets.UTF_8), if (grams < 0) null else grams / 1000.0, hand, index, of, b.getInt())
             }
+            PICK -> CamCommand.Pick((b.getShort().toInt() and 0xFFFF) / 65_535f, (b.getShort().toInt() and 0xFFFF) / 65_535f)
             else -> null
         }
     }.getOrNull()

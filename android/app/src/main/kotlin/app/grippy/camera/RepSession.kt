@@ -94,6 +94,10 @@ class RepSession(aspect: Float) {
             heights.clear()
             voidsSeen = if (first) 0 else -1
         }
+        picked?.let { p ->
+            picked = null
+            tracker.pin(t, p[0] * grey.width, p[1] * grey.height, grey, small, sw, sh, block)
+        }
         val v = tracker.push(t, grey, small, sw, sh, block)
         lastView = v
         val moved = tracker.voids != voidsSeen
@@ -127,6 +131,7 @@ class RepSession(aspect: Float) {
         val hint = when {
             tracker.disturbed -> MOVING_HINT
             seen || t - firstAt < FIRST_LOOK_SEC -> null
+            tracker.pinning -> PIN_HINT
             else -> HINT
         }
         if (!counting) {
@@ -158,6 +163,14 @@ class RepSession(aspect: Float) {
     }
 
     private var firstAt = Double.NaN
+
+    @Volatile private var picked: DoubleArray? = null
+
+    /**
+     * The person pointed at the weight on the main phone: ([u], [v]) of the upright picture, 0…1 from its left and its
+     * top. Taken up with the next frame ([PlateTracker.pin]). Any thread.
+     */
+    fun pick(u: Double, v: Double) { picked = doubleArrayOf(u.coerceIn(0.0, 1.0), v.coerceIn(0.0, 1.0)) }
 
     private fun steady(t: Double, seen: Boolean): Boolean {
         if (seen) { unseenSince = Double.NaN; if (seenSince.isNaN()) seenSince = t } else { seenSince = Double.NaN; if (unseenSince.isNaN()) unseenSince = t }
@@ -270,6 +283,7 @@ class RepSession(aspect: Float) {
         const val HINT = "Can't see the weight: move the camera so the plates are in the picture"
         /** While the camera itself moves (picked up, put down elsewhere): everything found is void until it stands still. */
         const val MOVING_HINT = "The camera is moving: put it down where it sees the plates"
+        const val PIN_HINT = "Lost the weight you picked: tap it again on your phone"
         /** Seen for this long before it is said to be seen… */
         const val SEEN_SEC = 0.2
         /** …and unseen for this long before it is said not to be (a hand passing in front is not news). */

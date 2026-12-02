@@ -543,6 +543,15 @@ of 1280 × 960, right under the dark gap of the bed. What it showed, and what wa
   ever goes, whatever their size. Now it goes down only when fewer than 5 a second get out (the TV shows 5–7.5), never
   under 9,000 bytes, and up again at 7 a second.
 
+- **Pointing at the weight.** Later in that session the person lay down and a head of dark hair was "the weight",
+  its nods the reps; after the update, from another place, the box sat on a dark thing beside the foot while the
+  plates lay in front of the bed's gap, where the finder cannot part them from it. Nothing in the picture tells a
+  head nodding in a rhythm from plates lifted in one (`withoutATapANoddingHeadCanStillBeTaken`), so the person can
+  say which: a tap on the main phone's camera picture (`CamCommand.Pick`, protocol 4) pins what is there
+  (`PlateTracker.pin`: the followed thing or the candidate at that point, else a blob the finder did not keep, else a
+  box around the point). The pinned one is never given up for another; it is counted from its first lift; lost, its
+  own look is searched for around where it was tapped. Void when the camera moves.
+
 **Not proven:** no real lift has been seen from this place (the person never started: the app said it could not see
 the weight). How big the real lifts are there, whether the hanging plates part from the jeans behind them, and
 whether the patch holds through the pick-up are open until a set with lifts arrives. `.lab/plate/plate.py` has not

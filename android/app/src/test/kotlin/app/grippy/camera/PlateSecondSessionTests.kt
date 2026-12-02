@@ -59,7 +59,10 @@ private class FarRoom(val w: Int = 640, val h: Int = 480, val gap: Double = 105.
     val plateBox = doubleArrayOf(0.545 * w, 0.783 * h, 0.689 * w, 0.825 * h)
     val plateW: Double get() = plateBox[2] - plateBox[0]
 
-    fun frame(knee: Double, plates: Double): ArrayGrey {
+    /** Someone else's dark head of hair resting on the bed, nodding ([nod] px up). */
+    val headBox = doubleArrayOf(0.255 * w, 0.43 * h, 0.345 * w, 0.57 * h)
+
+    fun frame(knee: Double, plates: Double, nod: Double? = null): ArrayGrey {
         for (y in 0 until h) {
             val v = when {
                 y < 0.50 * h -> 125.0
@@ -85,6 +88,7 @@ private class FarRoom(val w: Int = 640, val h: Int = 480, val gap: Double = 105.
         rect(0.69 * w, 0.775 * h, 0.76 * w, 0.80 * h, 232.0)
         rect(0.37 * w, 0.80 * h, 0.44 * w, 0.83 * h, 95.0)                       // clutter on the rug
         rect(0.82 * w, 0.795 * h, 0.87 * w, 0.82 * h, 105.0)
+        if (nod != null) ellipse(0.5 * (headBox[0] + headBox[2]), 0.5 * (headBox[1] + headBox[3]) - nod, 0.5 * (headBox[2] - headBox[0]), 0.5 * (headBox[3] - headBox[1]), 45.0)
         val cx = 0.5 * (plateBox[0] + plateBox[2]); val cy = 0.5 * (plateBox[1] + plateBox[3]) - plates
         ellipse(cx, cy, 0.5 * plateW, 0.5 * (plateBox[3] - plateBox[1]), 40.0)   // the plates, flat on the rug
         val out = ByteArray(w * h)
@@ -103,15 +107,25 @@ private fun shift(t: Double, from: Double, size: Double, up: Double = 0.22, down
 class PlateSecondSessionTests {
     private val block = 5
 
-    private fun run(room: FarRoom, seconds: Double, begin: Double = 0.4, knee: (Double) -> Double, plates: (Double) -> Double): Run {
+    private fun run(
+        room: FarRoom, seconds: Double, begin: Double = 0.4, knee: (Double) -> Double, plates: (Double) -> Double,
+        nod: ((Double) -> Double)? = null,
+        /** The person taps this point (pixels) at this time. */
+        tapAt: Double = -1.0, tap: DoubleArray? = null,
+    ): Run {
         val tracker = PlateTracker()
         val counts = ArrayList<Double>()
         val views = ArrayList<Pair<Double, PlateView>>()
         var began = false
+        var tapped = false
         for (i in 0 until (seconds * FPS).toInt()) {
             val t = i / FPS
             if (!began && t >= begin) { tracker.begin(); began = true }
-            val g = room.frame(knee(t), plates(t))
+            val g = room.frame(knee(t), plates(t), nod?.invoke(t))
+            if (tap != null && !tapped && t >= tapAt) {
+                tapped = true
+                assertTrue("something to follow where tapped", tracker.pin(t, tap[0], tap[1], g, smallOf(g, block), g.width / block, g.height / block, block.toDouble()))
+            }
             val v = tracker.push(t, g, smallOf(g, block), g.width / block, g.height / block, block.toDouble())
             repeat(v.reps.size) { counts += t }
             views += t to v
@@ -193,5 +207,68 @@ class PlateSecondSessionTests {
         assertTrue("nothing counted before the plates lift: ${r.counts}", r.counts.none { it < 13.0 })
         assertTrue("reps counted: ${r.counts.size} at ${r.counts}", r.counts.size in 9..10)
         assertTrue("the box ends on the plates", on(r.views.last().second.box, room.plateBox))
+    }
+
+    private fun centre(b: DoubleArray) = doubleArrayOf(0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3]))
+
+    @Test
+    fun whatThePersonTapsIsTheWeightWhateverElseNods() {
+        // Second session, later: the person lay down and the app took a head of dark hair for the weight and counted
+        // its nods. Here the plates are tapped at 2 s; then a head nods six times, a third of its width, every 0.6 s;
+        // then the plates are lifted eight times, a tenth of their width each.
+        val room = FarRoom(gap = 50.0)
+        val head = room.headBox[2] - room.headBox[0]
+        val r = run(
+            room, 24.0, knee = ::knee,
+            nod = { t -> lifts(t, 6, 5.0, 0.6, 0.33 * head, down = 0.3) },
+            plates = { t -> lifts(t, 8, 13.0, 0.6, 0.105 * room.plateW) },
+            tapAt = 2.0, tap = centre(room.plateBox),
+        )
+        assertTrue("nothing counted for the head: ${r.counts}", r.counts.none { it < 13.0 })
+        assertEquals("reps counted at ${r.counts}", 8, r.counts.size)
+        // Small as they are, each at its own turn from the first: the person has said this is the weight.
+        for (k in 0 until 8) assertTrue("rep ${k + 1} at ${r.counts[k]}", r.counts[k] - (13.0 + 0.6 * k + 0.3) in 0.0..0.3)
+        val after = r.views.filter { it.first >= 2.5 }
+        assertTrue("the box stays on the plates", after.all { on(it.second.box, room.plateBox) })
+        assertTrue("and they are seen", after.count { it.second.seen } >= 0.97 * after.size)
+    }
+
+    @Test
+    fun withoutATapANoddingHeadCanStillBeTaken() {
+        // What tapping is for: left to itself, nothing tells a head nodding in a rhythm from plates lifted in one.
+        val room = FarRoom()
+        val head = room.headBox[2] - room.headBox[0]
+        val r = run(room, 12.0, knee = { 0.0 }, plates = { 0.0 }, nod = { t -> lifts(t, 6, 5.0, 0.6, 0.33 * head, down = 0.3) })
+        assertTrue("the head's nods were counted: ${r.counts.size}", r.counts.isNotEmpty())
+    }
+
+    @Test
+    fun aTappedWeightComesBackFromALookAlikeNextToIt() {
+        // Tapped at 2 s; gone from the picture from 6 to 9 s (a foot in front, say); back, and lifted six times. The
+        // piece of the bed's gap right above them looks much the same (to the patch, whatever its grey), and while
+        // they are gone the box may sit there. Nothing is counted for it, and when the plates are back the box is on
+        // them again, by itself.
+        val room = FarRoom(gap = 50.0)
+        val r = run(
+            room, 20.0, knee = ::knee,
+            plates = { t -> if (t in 6.0..9.0) -400.0 else lifts(t, 6, 12.0, 0.6, 0.3 * room.plateW, down = 0.3) },
+            tapAt = 2.0, tap = centre(room.plateBox),
+        )
+        assertTrue("nothing counted before the lifts: ${r.counts}", r.counts.none { it < 12.0 })
+        assertTrue("back on the plates within a second and a half", r.views.filter { it.first in 10.5..11.9 }.all { it.second.seen && on(it.second.box, room.plateBox) })
+        assertEquals("reps counted at ${r.counts}", 6, r.counts.size)
+    }
+
+    @Test
+    fun aTapOnSomethingTheFinderDidNotKeepStillFollowsIt() {
+        // The sitting person's head is above the lower part of the picture: never a candidate. Tapped, it is followed.
+        val room = FarRoom()
+        val headUp = doubleArrayOf(0.64 * room.w, 0.14 * room.h)
+        val r = run(room, 6.0, knee = { 0.0 }, plates = { 0.0 }, tapAt = 2.0, tap = headUp)
+        val b = r.views.last().second.box!!
+        assertTrue("the box is on what was tapped: ${b.toList()}", headUp[0] in b[0]..b[2] && headUp[1] in b[1] - 10..b[3] + 10)
+        assertTrue(r.views.last().second.seen)
+        // The camera moves: the tap is forgotten with everything else.
+        assertTrue(r.tracker.pinning)
     }
 }

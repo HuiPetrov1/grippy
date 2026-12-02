@@ -325,6 +325,7 @@ class CameraActivity : ComponentActivity() {
                 tv.linkChanged()
             }
             is CamCommand.Info -> tv.plan(command)
+            is CamCommand.Pick -> session?.pick(command.u.toDouble(), command.v.toDouble())
         }
     }
 

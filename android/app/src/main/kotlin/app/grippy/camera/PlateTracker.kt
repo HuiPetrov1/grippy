@@ -195,6 +195,22 @@ object PlateTuning {
      */
     const val WIDE_AFTER = 3
     const val WIDE_REACH = 1.0
+    /**
+     * The person pointed at the weight ([PlateTracker.pin]): what is found at that point or within this share of the
+     * picture's width of it is meant (a finger on a small picture is not exact)…
+     */
+    const val PIN_REACH = 0.08
+    /** …and where nothing is found, a box this share of the picture's width across and [PIN_BOX_H] of that tall. */
+    const val PIN_BOX_W = 0.1
+    const val PIN_BOX_H = 0.5
+    /**
+     * What was pointed at is never given up for something else. While it is lost (covered, carried off) its own look
+     * is searched for every this many frames, up to [PIN_LOOK_X] of its width to the sides of where it was pointed at
+     * and [PIN_LOOK_Y] above and below, and taken again only at a good match ([RECENT_Q]).
+     */
+    const val PIN_LOOK_EVERY = 10
+    const val PIN_LOOK_X = 0.5
+    const val PIN_LOOK_Y = 1.0
     /** A patch whose brightness varies less than this (grey levels, standard deviation) has nothing to follow. */
     const val MIN_CONTRAST = 2.0
     /** Frames between looks for the plates while none is followed… */
@@ -832,6 +848,13 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
     private var chained = 0
     /** Frames in a row the reference matched only so-so. */
     private var soso = 0
+    /** Pointed at by the person: never given up; while lost it is looked for around where it was pointed at. */
+    internal var sticky = false
+    /** Found again in this frame after being lost: its heights before do not compare with those from now. */
+    var back = false
+        private set
+    /** Frames in a row a pointed-at one has not matched well. */
+    private var away = 0
     /** This frame was followed on the plate's recent look, not on the reference. */
     var onRecent = false
         private set
@@ -918,6 +941,7 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
     fun follow(grey: Grey) {
         memo.clear(); recentMemo.clear(); cost = 0
         onRecent = false
+        back = false
         if (!alive) return
         val px = dx + vx; val py = dy + vy
         val reach = reachPx + 1.5 * abs(vy) + (if (anchor) 0.0 else PlateTuning.LOST_GROW * bad)
@@ -928,13 +952,15 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
         // Read once: two coarse searches at most (the second around the first's edge), then pixel steps.
         read(grey, kx, cx0, cy0 - 2 * ky * sy - sy, cy0 + 2 * ky * sy + sy)
         var m = search(grey, patch, memo, cx0, cy0, kx, ky)
+        // Taken somewhere else than it was heading: its speed says nothing about the next frame.
+        var jumped = false
         if (anchor || m.q >= PlateTuning.RECENT_Q) soso = 0
         else if (++soso >= PlateTuning.WIDE_AFTER && soso % PlateTuning.WIDE_AFTER == 0) {
             // So-so where it should be for a while: it may have gone on unseen (see [PlateTuning.WIDE_AFTER]).
             val far = max(ky + 1, ceil(PlateTuning.WIDE_REACH * unit / sy).toInt())
             read(grey, kx, cx0, cy0 - 2 * far * sy - sy, cy0 + 2 * far * sy + sy)
             val wide = search(grey, patch, memo, cx0, cy0, kx, far)
-            if (wide.q >= PlateTuning.RECENT_Q && wide.q > m.q + PlateTuning.CHAIN_BETTER) { m = wide; soso = 0 }
+            if (wide.q >= PlateTuning.RECENT_Q && wide.q > m.q + PlateTuning.CHAIN_BETTER) { m = wide; soso = 0; jumped = true }
         }
         val r = recent
         if (m.q >= PlateTuning.RECENT_Q) {
@@ -954,15 +980,32 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
                 chained = 0
             }
         }
+        if (sticky) {
+            if (m.q >= PlateTuning.RECENT_Q) away = 0
+            else if (++away >= PlateTuning.LOST_FRAMES && away % PlateTuning.PIN_LOOK_EVERY == 0) {
+                // The person pointed at it and it is not where it should be: its own look, all around where it was
+                // pointed at (see [PlateTuning.PIN_LOOK_EVERY]).
+                val kxw = ceil(PlateTuning.PIN_LOOK_X * unit / sx).toInt()
+                val kyw = ceil(PlateTuning.PIN_LOOK_Y * unit / sy).toInt()
+                read(grey, kxw, 0, -2 * kyw * sy - sy, 2 * kyw * sy + sy)
+                memo.clear()
+                val home = search(grey, patch, memo, 0, 0, kxw, kyw)
+                if (home.q >= PlateTuning.RECENT_Q && home.q > m.q + PlateTuning.CHAIN_BETTER) {
+                    m = home
+                    jumped = true; back = true
+                    away = 0; soso = 0; chained = 0; recent = null; onRecent = false
+                }
+            }
+        }
         q = m.q
         if (m.q >= PlateTuning.LOST_Q) {
-            vx = 0.5 * vx + 0.5 * (m.dx - dx); vy = 0.5 * vy + 0.5 * (m.dy - dy)
+            if (jumped) { vx = 0.0; vy = 0.0 } else { vx = 0.5 * vx + 0.5 * (m.dx - dx); vy = 0.5 * vy + 0.5 * (m.dy - dy) }
             dx = m.dx; dy = m.dy
             bad = 0
         } else {
             bad++
             vx = 0.0; vy = 0.0
-            if (bad >= PlateTuning.LOST_FRAMES) alive = false
+            if (bad >= PlateTuning.LOST_FRAMES && !sticky) alive = false
         }
     }
 
@@ -973,11 +1016,14 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
     internal fun drop() { alive = false }
 
     /** Close enough to [other] (where a lost plate was) in place and size to be the same plate found again. */
-    fun near(other: PlateTrack): Boolean {
-        val a = now(); val b = other.now()
+    fun near(other: PlateTrack): Boolean = near(other.now(), other.unit)
+
+    /** The same for a place: the box [b] of something [width] across. */
+    fun near(b: DoubleArray, width: Double): Boolean {
+        val a = now()
         val ax = 0.5 * (a[0] + a[2]); val ay = 0.5 * (a[1] + a[3])
         val bx = 0.5 * (b[0] + b[2]); val by = 0.5 * (b[1] + b[3])
-        return abs(ax - bx) < other.unit && abs(ay - by) < other.unit && unit / other.unit in 0.6..1.6
+        return abs(ax - bx) < width && abs(ay - by) < width && unit / width in 0.6..1.6
     }
 }
 
@@ -1159,6 +1205,14 @@ class PlateTracker {
     var chosen: PlateTrack? = null
         private set
     private var lost: PlateTrack? = null
+    /**
+     * What the person pointed at ([pin]): that and nothing else is the weight, whatever else moves, until the camera
+     * itself moves. Null: nothing pointed at.
+     */
+    var pinned: PlateTrack? = null
+        private set
+    /** The person has pointed at the weight (and the camera has not moved since). */
+    val pinning: Boolean get() = pinned != null
     private var frame = 0
     private var lastSearch = -1000
     /** Candidates that had their chance lately (box, when). */
@@ -1215,6 +1269,7 @@ class PlateTracker {
     private fun void(reason: String) {
         if (!disturbed) voids++
         tracks.clear(); chosen = null; lost = null; tried.clear()
+        pinned = null
         steady = Steady(); anchorsAt = Double.NaN
         disturbed = true; calmSince = Double.NaN; why = reason
     }
@@ -1226,6 +1281,53 @@ class PlateTracker {
     }
 
     fun end() { counting = false }
+
+    /**
+     * The person says the weight is at ([x], [y]) (upright pixels of [grey]; [small] as for [push]). What is followed
+     * there, or found there now, or else a box around the point, is the weight from this frame on: nothing takes over
+     * from it, every rise of it that makes a rep is counted at once, and when it is lost nothing else is taken for it:
+     * only its own look, found again near where it was pointed at. Until the camera moves. False when nothing could
+     * be followed there (a blank spot, or the camera is moving).
+     */
+    fun pin(t: Double, x: Double, y: Double, grey: Grey, small: FloatArray, sw: Int, sh: Int, block: Double): Boolean {
+        if (disturbed) return false
+        val reach = PlateTuning.PIN_REACH * grey.width
+        // How far the point is from a box (0 inside); of those within reach the nearest, then the smallest.
+        fun away(b: DoubleArray): Double {
+            val dx = max(0.0, max(b[0] - x, x - b[2])); val dy = max(0.0, max(b[1] - y, y - b[3]))
+            return sqrt(dx * dx + dy * dy)
+        }
+        fun area(b: DoubleArray) = (b[2] - b[0]) * (b[3] - b[1])
+        var tr = tracks.filter { away(it.now()) <= reach }.minWithOrNull(compareBy<PlateTrack>({ away(it.now()) }, { area(it.now()) }))
+        if (tr == null) {
+            val rejected = ArrayList<PlateReject>()
+            val found = PlateFinder.find(small, sw, sh, block, rejected)
+            val cand = found.filter { away(it.box()) <= reach }.minWithOrNull(compareBy<PlateCandidate>({ away(it.box()) }, { area(it.box()) }))
+                // Not kept as a candidate, but there: too high, too small, hollow; never the big things.
+                ?: rejected.filter { it.why != "big" && it.why != "wide" && away(doubleArrayOf(it.x0, it.y0, it.x1, it.y1)) <= 0.0 }
+                    .minByOrNull { (it.x1 - it.x0) * (it.y1 - it.y0) }
+                    ?.let { PlateCandidate(it.x0, it.y0, it.x1, it.y1, 0.0, 0.0, 0.0) }
+                ?: run {
+                    val w = PlateTuning.PIN_BOX_W * grey.width; val h = PlateTuning.PIN_BOX_H * w
+                    val x0 = (x - w / 2).coerceIn(0.0, grey.width - w); val y0 = (y - h / 2).coerceIn(0.0, grey.height - h)
+                    PlateCandidate(x0, y0, x0 + w, y0 + h, 0.0, 0.0, 0.0)
+                }
+            val made = PlateTrack(grey, cand, cand.score)
+            if (!made.alive) return false
+            made.born = t
+            made.base = steady.dy
+            // In place of whatever was followed there, and of the least plate-like one when all places are taken.
+            tracks.removeAll { overlap(it.now(), made.now()) > 0.2 || nested(it.now(), made.now()) }
+            while (tracks.size >= PlateTuning.KEEP) tracks.remove(tracks.minBy { it.score })
+            tracks += made
+            tr = made
+        }
+        tr.provenAt = min(tr.provenAt, t)
+        pinned?.sticky = false
+        tr.sticky = true
+        chosen = tr; pinned = tr; lost = null
+        return true
+    }
 
     /** The followed height of [tr] in pixels, up = more, the camera's shake since it was found taken out. */
     private fun up(tr: PlateTrack): Double = -(tr.dy - (steady.dy - tr.base))
@@ -1266,11 +1368,13 @@ class PlateTracker {
         for (tr in tracks) {
             tr.follow(grey); cost += tr.cost.toLong() * tr.samples
             tr.poor = if (tr.q < PlateTuning.SEEN_Q) tr.poor + 1 else 0
-            if (tr.poor >= PlateTuning.POOR_FRAMES) tr.drop()
+            if (tr.poor >= PlateTuning.POOR_FRAMES && !tr.sticky) tr.drop()
+            if (tr.back) { tr.counter.rearm(); tr.practice.rearm() }
         }
         lastCost = cost
         tracks.removeAll { !it.alive }
         chosen?.let { if (it !in tracks) { lost = it; chosen = null } }
+        if (pinned?.let { it !in tracks } == true) pinned = null
         val c = chosen
         val every = when {
             c == null -> PlateTuning.SEARCH_IDLE
@@ -1279,7 +1383,9 @@ class PlateTracker {
         }
         // Once the weight is lifting in the set, the others are no longer worth following or looking for; when it has
         // made no rep for a while they are again (the wrong thing may have been taken, see [choose]).
-        val settled = counting && c != null && c.counter.reps.size >= PlateTuning.PROVEN_REPS && t - c.counter.reps.last().t <= PlateTuning.IDLE_SEC
+        // What the person pointed at needs no others at all.
+        val settled = counting && c != null &&
+            (c === pinned || (c.counter.reps.size >= PlateTuning.PROVEN_REPS && t - c.counter.reps.last().t <= PlateTuning.IDLE_SEC))
         if (settled) tracks.retainAll { it === c }
         if (!settled && frame - lastSearch >= every) {
             lastSearch = frame
@@ -1315,7 +1421,7 @@ class PlateTracker {
                 tr.base = steady.dy
                 tracks += tr
                 val was = lost
-                if (was != null && chosen == null && tr.near(was)) {
+                if (was != null && chosen == null && pinned == null && tr.near(was)) {
                     // The same plate found again: its count goes on, its rep starts afresh.
                     tr.counter = was.counter.also { it.rearm() }
                     tr.practice = was.practice.also { it.rearm() }
@@ -1350,7 +1456,8 @@ class PlateTracker {
             // Not smoothed: it is a fraction of a pixel steady already, and a 50 ms average lagged big lifts by 2 px.
             height = raw
         }
-        val seen = !disturbed && now != null && now.q >= PlateTuning.SEEN_Q && (now.score >= PlateTuning.SEEN_SCORE || now.practice.reps.isNotEmpty())
+        val seen = !disturbed && now != null && now.q >= PlateTuning.SEEN_Q &&
+            (now === pinned || now.score >= PlateTuning.SEEN_SCORE || now.practice.reps.isNotEmpty())
         return PlateView(seen, now?.now(), height, now?.q ?: 0.0, fresh, count)
     }
 
@@ -1416,6 +1523,11 @@ class PlateTracker {
      * choice ([due]).
      */
     private fun choose(t: Double) {
+        pinned?.let {
+            // The person said which: that one, seen or not, and nothing else.
+            chosen = it
+            return
+        }
         if (tracks.isEmpty()) return
         // Moving like a weight counts only for what also looks somewhat like plates (not a leg bobbing along), and not
         // far less so than the best-looking thing followed.

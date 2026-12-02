@@ -107,7 +107,11 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   found": look at the TV whether it is on the plates). Something else takes the box only by lifting in a rhythm
   (three quick lifts in a row, or two big ones) while the boxed thing makes no rep; a lift under a fifth of the
   weight's width counts only as one of three in a row (the first three together), a bigger one at once (second real
-  session: a knee shifting twice took the box from the plates lying in plain view and counted two reps). The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
+  session: a knee shifting twice took the box from the plates lying in plain view and counted two reps). **When
+  the box is on the wrong thing, tap the small camera picture on the main phone and then the plates in the large
+  one** (`CamCommand.Pick`, protocol 4; `PlateTracker.pin`): from then on only what was tapped is the weight,
+  nothing takes over from it, every lift of it counts at once, and while it is hidden nothing else is counted; it is
+  found again by its own look near where it was tapped. Until the camera is moved. The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
   `PlateBenchTests` checks the Kotlin against the Python reference when `GRIPPY_PLATELAB` points at the
   lab's fixtures. The first real session (2 Dec 2026, recorded from the TV) is replayed by `.lab/plate/replay.py`:
   its findings are in `PlateTracker.kt`'s header. Proven there only as far as the TV's small pictures allow. `WeightCounter.kt` and `RepCounter.kt` (the
