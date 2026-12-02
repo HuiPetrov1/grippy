@@ -3,18 +3,21 @@
 // to failure it is. Pure maths, no Android, so whole sets can be replayed in tests. Not part of upstream.
 //
 // Times are seconds on the set's own clock (0 = counting began). Heights are fractions of the upright camera
-// picture's height (0 bottom, 1 top), from [WeightHeight].
+// picture's height (0 bottom, 1 top): the plates' own height from [PlateTracker], every frame they are seen.
 //
-// A rep, measured on the weight's height (the counter says THAT there was a rep and roughly when; the height says
-// how it went):
+// One count. The reps measured here are exactly the reps [PlateTracker] counted, with the same numbers: the camera
+// phone's count, the main phone's and the TV's are the same reps. The TV gets each rep the instant it is counted
+// (a bare `rep` from the count, sent by LiveSession), and the measured one from here once the plates are back down.
+//
+// A rep, measured on the weight's height (the counter says THAT there was a rep and when its lift began; the height
+// says how it went):
 //  - top: the highest point between the rep's start and the moment it was counted; bottom: the lowest point just
 //    before the lift. Its range is top − bottom.
 //  - the lift runs from the last moment within 15 % of the range above the bottom to the first moment within 10 %
 //    of the top (pauses at the bottom and at the top are not lift); its speed is those 75 % of the range ÷ that time.
 //  - the lowering runs from leaving the top (the last moment within 10 % of it) to arriving at the next bottom.
-//    The counter counts a rep half way down, so the rep is sent then with the lowering estimated ([LiveRep.final]
-//    false), and sent again, measured, once the weight has arrived at the bottom (protocol: a `rep` with a number
-//    already seen replaces the earlier one).
+//    The counter counts a rep early on the way down, so the measured rep is sent once the weight has arrived at the
+//    bottom ([LiveRep.final]; protocol: a `rep` with a number already seen replaces the bare one).
 //  - the reference: the first 3 reps (their median range and lifting speed); `rom` and `speed` are ÷ these.
 //  - centimetres: only when the hand model saw the hand often and at a steady size; the palm (wrist to the middle
 //    knuckle, landmarks 0 and 9) is taken as [LiveTuning.PALM_CM] (adults vary by about ±10 %, so the number is
@@ -75,8 +78,8 @@ sealed interface LiveOut {
 
 class LiveSummary(val reps: List<LiveRep>, val avgDur: Int?, val bestUp: Int?, val slow: Double?, val rom: Double?, val level: Double?, val verdict: String)
 
-/** Feed it every frame and every counted rep, in time order. Not thread-safe. */
-class LiveSet(upright: Upright, /** Upright picture width ÷ height. */ private val aspect: Double) {
+/** Feed it every frame's height and every counted rep, in time order. Not thread-safe. */
+class LiveSet(/** Upright picture width ÷ height. */ private val aspect: Double) {
     private class Measured(
         val n: Int, val start: Double, val counted: Double,
         val bottom: Double, val top: Double, val liftStart: Double, val topArrive: Double, val topLeave: Double,
@@ -89,7 +92,6 @@ class LiveSet(upright: Upright, /** Upright picture width ÷ height. */ private 
         var stalled = false
     }
 
-    val height = WeightHeight(upright)
     val fatigue = FatigueModel()
     private val ts = ArrayList<Double>()
     private val ys = ArrayList<Double>()
@@ -109,25 +111,23 @@ class LiveSet(upright: Upright, /** Upright picture width ÷ height. */ private 
     private var topped = false
     /** This lift stalled: falling back from it is a missed rep. */
     private var struggled = false
-    /** The weight counter's reps have begun: the other counters' reps from before are replaced by them. */
-    private var weightStarted = false
     private var liftHigh = 0.0
     private var stillFor = 0.0
     private var stuck = false
 
     val reference: LiveRef? get() = ref
 
-    /** One camera frame: the weight counter's tile speeds and memberships and whether it follows the weight. */
-    fun frame(t: Double, speeds: DoubleArray?, tiles: DoubleArray?, locked: Boolean): List<LiveOut> {
-        val got = height.push(t, speeds, tiles, locked)
-        if (got.isEmpty()) return emptyList()
-        val out = ArrayList<LiveOut>()
-        for ((at, y) in got) {
-            if (ts.isNotEmpty() && at <= ts.last()) continue
-            ts.add(at); ys.add(y)
+    /** One camera frame: the plates' height [y] (0 bottom … 1 top of the picture), null when they are not seen. */
+    fun height(t: Double, y: Double?): List<LiveOut> {
+        if (y == null) {
+            // Nothing new to measure on; a rep waiting for its bottom waits on (or is finished by the next rep).
+            return emptyList()
         }
+        if (ts.isNotEmpty() && t <= ts.last()) return emptyList()
+        ts.add(t); ys.add(y)
         while (ts.size > 2 && ts.last() - ts.first() > LiveTuning.KEEP_SEC) { ts.removeAt(0); ys.removeAt(0) }
-        out += LiveOut.Samples(IntArray(got.size) { ms(got[it].first) }, DoubleArray(got.size) { round3(got[it].second) })
+        val out = ArrayList<LiveOut>()
+        out += LiveOut.Samples(intArrayOf(ms(t)), doubleArrayOf(round3(y)))
         out += settle(t)
         out += watchLift(t)
         return out
@@ -168,17 +168,17 @@ class LiveSet(upright: Upright, /** Upright picture width ÷ height. */ private 
     }
 
     /**
-     * The counter counted rep [n] at [end] (set clock), its movement having begun [active] seconds before.
-     * [measurable]: it came from the weight counter (else there is no height to measure it on).
+     * The counter counted rep [n] at [end] (set clock); its lift began at [start]. Nothing goes out for it yet (the
+     * count says it at once): the measured rep follows when the weight is back down.
      */
-    fun counted(n: Int, end: Double, active: Double, durMs: Int, measurable: Boolean): List<LiveOut> {
+    fun counted(n: Int, end: Double, start: Double): List<LiveOut> {
         val out = ArrayList<LiveOut>()
         // The rep before is finished now, whatever the heights say.
-        measured.lastOrNull()?.let { if (it.bottomArrive == null) out += finish(it, it.counted.coerceAtLeast(end - active)) }
-        if (measurable && !weightStarted) { weightStarted = true; plain.clear() }
-        val m = if (measurable) measure(n, end - active, end) else null
+        measured.lastOrNull()?.let { if (it.bottomArrive == null) out += finish(it, it.counted.coerceAtLeast(start)) }
+        val m = measure(n, start, end)
         if (m == null) {
-            val rep = LiveRep(n, ms(end), durMs, null, null, null, null, true)
+            // Too few heights to measure it on (the plates were hidden for most of it): the rep, unmeasured.
+            val rep = LiveRep(n, ms(end), ms(end - start), null, null, null, null, true)
             plain[n] = rep
             out += LiveOut.Rep(rep)
             return out
@@ -195,10 +195,9 @@ class LiveSet(upright: Upright, /** Upright picture width ÷ height. */ private 
             ref = LiveRef(round3(lo), round3(lo + refRange), cm().also { sentCm = it })
             fatigue.reference(median(first.map { it.pause }))
             out += LiveOut.Ref(ref!!)
-            // The reps before it get their rom and speed now.
-            for (k in measured.dropLast(1)) out += sendRep(k)
+            // The finished reps before it get their rom and speed now.
+            for (k in measured.dropLast(1)) if (k.bottomArrive != null) out += sendRep(k)
         }
-        out += sendRep(m)
         out += settle(end)
         return out
     }

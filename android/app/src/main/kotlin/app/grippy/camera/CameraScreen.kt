@@ -82,7 +82,8 @@ fun CameraScreen(
             },
             modifier = Modifier.fillMaxSize(),
         )
-        HandOverlay(ui.hand, ui.aspect, if (ui.tracking == Tracking.Hand) Green else Amber, Modifier.fillMaxSize())
+        // Only the weight is followed: it is marked, so the person can see it is the right thing.
+        WeightOverlay(ui.weight, ui.aspect, Green, Modifier.fillMaxSize())
 
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -98,10 +99,13 @@ fun CameraScreen(
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
                     ui.state == CamState.Starting -> Pill("Opening the camera…", Soft, Scrim, 15)
-                    ui.tracking == Tracking.Weight -> Pill("● Following the weight", Green, Scrim, 15)
-                    ui.tracking == Tracking.Hand -> Pill("● Hand found", Green, Scrim, 15)
-                    counting -> Pill("● No weight seen: following any movement", Amber, Scrim, 15)
-                    else -> Pill("Put the weight and your hand in view", Soft, Scrim, 15)
+                    ui.seen && counting -> Pill("● Following the weight", Green, Scrim, 15)
+                    ui.seen -> Pill("● Weight found", Green, Scrim, 15)
+                    ui.hint.isNotEmpty() -> Text(
+                        ui.hint, style = textStyle(15.sp, FontWeight.SemiBold, Amber), textAlign = TextAlign.Center,
+                        modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Scrim).padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                    else -> Pill("Looking for the weight…", Soft, Scrim, 15)
                 }
             }
         }
@@ -120,7 +124,7 @@ fun CameraScreen(
                         modifier = Modifier.semantics { contentDescription = "$n reps" },
                     )
                 }
-                val line = if (counting && ui.count == 0) "counts after a few reps" else if (counting) "reps · ${ui.elapsed.toInt()} s" else ui.last?.let { "reps in ${(it.durationMs / 1000.0).toInt()} s · done" } ?: ""
+                val line = if (counting && ui.count == 0) "counts each lift of the weight" else if (counting) "reps · ${ui.elapsed.toInt()} s" else ui.last?.let { "reps in ${(it.durationMs / 1000.0).toInt()} s · done" } ?: ""
                 Pill(line, Color.White, Scrim, 20)
             }
         }
@@ -143,6 +147,16 @@ fun CameraScreen(
                 style = textStyle(13.5.sp, FontWeight.Medium, Soft),
                 modifier = Modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 6.dp),
             )
+            if (ui.tv.isNotEmpty()) {
+                // Whether the TV is being reached: a failure used to be silent.
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    ui.tv,
+                    style = textStyle(13.5.sp, FontWeight.Medium, if (ui.tv == "TV: live") Green else if (ui.tv.startsWith("TV: connect")) Soft else Amber),
+                    maxLines = 1,
+                    modifier = Modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
             Spacer(Modifier.height(12.dp))
             val ready = ui.state == CamState.Framing || counting
             Box(
@@ -170,6 +184,28 @@ private fun Pill(text: String, color: Color, background: Color, size: Int) {
 private fun RoundButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(Modifier.size(46.dp).clip(CircleShape).background(Scrim).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(icon, label, tint = Color.White, modifier = Modifier.size(24.dp))
+    }
+}
+
+/**
+ * The followed weight marked on the picture: a rounded box around it. [box]: left, top, right, bottom in 0…1 of the
+ * picture, which sits centred in this box at [aspect] (width ÷ height), the way the preview does.
+ */
+@Composable
+fun WeightOverlay(box: FloatArray?, aspect: Float, color: Color, modifier: Modifier = Modifier, strokeDp: Float = 4f) {
+    Canvas(modifier) {
+        val b = box ?: return@Canvas
+        if (b.size < 4 || aspect <= 0f) return@Canvas
+        val w = minOf(size.width, size.height * aspect)
+        val picture = Size(w, w / aspect)
+        val origin = Offset((size.width - picture.width) / 2, (size.height - picture.height) / 2)
+        val pad = 6.dp.toPx()
+        val tl = Offset(origin.x + b[0] * picture.width - pad, origin.y + b[1] * picture.height - pad)
+        val br = Offset(origin.x + b[2] * picture.width + pad, origin.y + b[3] * picture.height + pad)
+        val r = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx())
+        val area = Size(br.x - tl.x, br.y - tl.y)
+        drawRoundRect(Color(0x99000000), tl, area, r, style = androidx.compose.ui.graphics.drawscope.Stroke((strokeDp + 3).dp.toPx()))
+        drawRoundRect(color, tl, area, r, style = androidx.compose.ui.graphics.drawscope.Stroke(strokeDp.dp.toPx()))
     }
 }
 

@@ -2,8 +2,9 @@
 // Grippy: where the TV's zoomed picture is cut from the camera's view. Pure maths, no Android. Not part of upstream.
 //
 // The TV shows a portrait (3:4) cut of the upright camera picture that holds the forearm, the hand, the strap and
-// the weight: everything the weight counter sees moving together, plus room around it and above it (the forearm
-// reaches up from the hand). Until something is found, the whole picture. The cut never jitters or hunts:
+// the weight: the weight's box ([PlateTracker]) and the space above it where the strap goes up to the hand
+// ([LiveCropTuning.REACH] plate widths), plus room around it and above it (the forearm reaches up from the hand).
+// Until the weight is found, the whole picture. The cut never jitters or hunts:
 //  - it moves only when where it should be differs clearly from where it is ([LiveCropTuning.DEADBAND]), and then
 //    glides there ([LiveCropTuning.GLIDE_SEC]);
 //  - once the set is counting and the weight is followed, it settles for [LiveCropTuning.SETTLE_SEC] and then
@@ -33,6 +34,8 @@ object LiveCropTuning {
     /** Held still, the weight may wander this share of the cut from its middle before the cut follows. */
     const val INNER = 0.35
     const val HELD_GLIDE_SEC = 2.5
+    /** The strap and the hand are taken to reach this many plate widths above the plates. */
+    const val REACH = 1.5
 }
 
 /** A cut of the upright picture, fractions: left, top, width, height. */
@@ -125,9 +128,22 @@ class LiveCrop(val aspect: Double) {
             else -> x to y
         }
 
-        /** The moving group's upright box from the counter's tile memberships (tiles at least [share] of the most). */
+        /**
+         * The upright box to frame: the weight's box ([weightBox], 64×48 buffer cells) and the space above it up to the
+         * hand, or (from older counters) the tiles moving together (at least [share] of the most).
+         */
         fun group(tiles: DoubleArray?, weightBox: DoubleArray?, rotation: Int, share: Double = 0.3): DoubleArray? {
-            if (tiles == null) return null
+            if (tiles == null) {
+                val b = weightBox ?: return null
+                val a = toUpright(rotation, b[0] / WeightTuning.FLOW_W, b[1] / WeightTuning.FLOW_H)
+                val c = toUpright(rotation, b[2] / WeightTuning.FLOW_W, b[3] / WeightTuning.FLOW_H)
+                val u0 = min(a.first, c.first); val u1 = max(a.first, c.first)
+                val v0 = min(a.second, c.second); val v1 = max(a.second, c.second)
+                // Plate widths are in the picture's width; heights in its height: the same pixels, not the same share.
+                val pixelsAcross = if (rotation % 180 == 0) WeightTuning.FLOW_W.toDouble() / WeightTuning.FLOW_H else WeightTuning.FLOW_H.toDouble() / WeightTuning.FLOW_W
+                val reach = LiveCropTuning.REACH * (u1 - u0) * pixelsAcross
+                return doubleArrayOf(u0, max(0.0, v0 - reach), u1, v1)
+            }
             var x0 = Double.MAX_VALUE; var y0 = Double.MAX_VALUE; var x1 = -1.0; var y1 = -1.0
             for (k in tiles.indices) {
                 if (tiles[k] < share) continue

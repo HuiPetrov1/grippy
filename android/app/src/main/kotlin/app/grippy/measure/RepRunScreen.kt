@@ -579,7 +579,7 @@ private fun TrackingPill(tracking: Tracking, counting: Boolean) {
         tracking == Tracking.Weight -> "Following the weight" to RepGreen
         tracking == Tracking.Hand -> "Hand found" to RepGreen
         tracking == Tracking.Motion && counting -> "No weight seen: following any movement" to RepAmber
-        counting -> "Looking for the weight going up and down" to c.text3
+        counting -> "Can't see the weight: move the camera so the plates are in the picture" to RepAmber
         else -> "Put the weight in the camera's view" to c.text3
     }
     Row(Modifier.clip(CircleShape).background(c.raised).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {

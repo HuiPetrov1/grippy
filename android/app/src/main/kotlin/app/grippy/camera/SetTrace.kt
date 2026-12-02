@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // Grippy: what the camera measured during one set, kept on the camera phone so the counting can be
-// checked and tuned afterwards. Numbers only — the hand's points, 32×24 and 64×48 brightness thumbnails
-// and the weight's height per frame — never the pictures themselves. Not part of upstream.
+// checked and tuned afterwards. Numbers only — what was taken for the weight, where and how sure, the places that
+// looked like plates, each rep as the counter saw it, the weight's height, a 64×48 brightness thumbnail and the
+// hand's points — never the pictures themselves. Not part of upstream.
 
 package app.grippy.camera
 
@@ -23,13 +24,22 @@ import java.util.Locale
 
 /**
  * One file pair per set in `Android/data/app.grippy/files/traces/`:
- * - `<stamp>.bin` (version 5): records in the order the counter got them, big-endian. A picture: kind 0
+ * - `<stamp>.bin` (version 6): records in the order the counter got them, big-endian. A picture: kind 0
  *   (1 byte), seconds into the set (float64), 768 brightness bytes. Hands: kind 1, seconds into the set of
  *   the frame they were found in (float64), how many (1 byte, 0…2), 42 float32 each (x0, y0 … x20, y20).
  *   The same picture for the weight counter: kind 2, seconds into the set (float64), 64×48 brightness bytes
  *   in the camera buffer's orientation. `eval.py --bin3` in the counting lab replays it exactly as the
  *   phone counted (version 3 had no kind 2). Version 5 adds kind 3, the weight's own height as sent to the TV
- *   ([WeightHeight]): seconds into the set (float64), height (float32, 0 bottom … 1 top of the picture).
+ *   ([PlateTracker]): seconds into the set (float64), height (float32, 0 bottom … 1 top of the picture).
+ *   Version 6 (the plates are followed, [PlateTracker]; kind 0 is no longer written):
+ *   kind 4, every frame: seconds (float64), seen (1 byte: 0/1, as the screen says it), how sure (float32, the
+ *   match of the weight's patch), its box (4 × float32: left, top, right, bottom, fractions of the upright
+ *   picture; NaN when nothing is followed), its height (float32, NaN), the camera's shake (float32, pixels down),
+ *   anchors for the shake (1 byte), candidates followed (1 byte), work (int32: patch samples compared).
+ *   Kind 5, when the picture was searched for plates: seconds (float64), how many (1 byte), each a box (4 ×
+ *   float32, fractions) and its score, darkness and fill (3 × float32).
+ *   Kind 6, a rep the moment it was counted: seconds (float64), its number (int32), when its lift began and when
+ *   it was at the top (2 × float64, seconds into the set), its rise, the low and the peak (3 × float32, pixels).
  * - `<stamp>.json`: the exercise, the hand, what was counted, and (version 5) the live measurements: each rep's
  *   lift, lowering, range and speed, the reference, and how close to failure the set came.
  */
@@ -74,6 +84,53 @@ class SetTrace private constructor(private val bin: File, private val meta: File
         }
     }
 
+    /** The plates as the tracker saw them in this frame ([t]: seconds into the set; [w], [h]: the upright picture). */
+    fun plate(t: Double, seen: Boolean, tracker: PlateTracker, view: PlateView?, w: Int, h: Int) {
+        val stream = out ?: return
+        if (frames >= MAX_FRAMES) return
+        runCatching {
+            stream.writeByte(4)
+            stream.writeDouble(t)
+            stream.writeByte(if (seen) 1 else 0)
+            stream.writeFloat((view?.sure ?: 0.0).toFloat())
+            val b = view?.box
+            stream.writeFloat(b?.let { (it[0] / w).toFloat() } ?: Float.NaN)
+            stream.writeFloat(b?.let { (it[1] / h).toFloat() } ?: Float.NaN)
+            stream.writeFloat(b?.let { (it[2] / w).toFloat() } ?: Float.NaN)
+            stream.writeFloat(b?.let { (it[3] / h).toFloat() } ?: Float.NaN)
+            stream.writeFloat(view?.height?.toFloat() ?: Float.NaN)
+            stream.writeFloat(tracker.steady.dy.toFloat())
+            stream.writeByte(tracker.steady.count)
+            stream.writeByte(tracker.following)
+            stream.writeInt(tracker.lastCost.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            frames++
+            if (tracker.searched) {
+                val found = tracker.lastFound.take(16)
+                stream.writeByte(5)
+                stream.writeDouble(t)
+                stream.writeByte(found.size)
+                for (c in found) {
+                    stream.writeFloat((c.x0 / w).toFloat()); stream.writeFloat((c.y0 / h).toFloat())
+                    stream.writeFloat((c.x1 / w).toFloat()); stream.writeFloat((c.y1 / h).toFloat())
+                    stream.writeFloat(c.score.toFloat()); stream.writeFloat(c.dark.toFloat()); stream.writeFloat(c.fill.toFloat())
+                }
+            }
+        }
+    }
+
+    /** A rep the moment it was counted (times: seconds into the set). */
+    fun rep(t: Double, n: Int, r: PlateRep, offset: Double) {
+        val stream = out ?: return
+        runCatching {
+            stream.writeByte(6)
+            stream.writeDouble(t)
+            stream.writeInt(n)
+            stream.writeDouble(r.start - offset)
+            stream.writeDouble(r.top - offset)
+            stream.writeFloat(r.rise.toFloat()); stream.writeFloat(r.low.toFloat()); stream.writeFloat(r.peak.toFloat())
+        }
+    }
+
     fun hands(t: Double, hands: List<SeenHand>) {
         val stream = out ?: return
         if (frames >= MAX_FRAMES) return
@@ -86,7 +143,8 @@ class SetTrace private constructor(private val bin: File, private val meta: File
         }
     }
 
-    fun finish(summary: CamEvent.Summary, live: LiveSummary? = null) {
+    /** [plate]: what was taken for the weight, as JSON fields (see [RepSession.facts]); empty when nothing. */
+    fun finish(summary: CamEvent.Summary, live: LiveSummary? = null, plate: String = "") {
         runCatching { out?.close() }
         out = null
         val reps = summary.reps.joinToString(",") { "{\"t\":${it.tMs},\"ms\":${it.durationMs},\"range\":${it.amplitude}}" }
@@ -99,7 +157,7 @@ class SetTrace private constructor(private val bin: File, private val meta: File
         runCatching {
             meta.writeText(
                 "{$head,\"frames\":$frames,\"durationMs\":${summary.durationMs},\"tracking\":\"${summary.tracking}\"," +
-                    "\"counted\":${summary.reps.size},\"reps\":[$reps]$measured}\n",
+                    "\"counted\":${summary.reps.size},\"reps\":[$reps]$measured${if (plate.isNotEmpty()) ",$plate" else ""}}\n",
             )
         }
         prune(bin.parentFile)
@@ -124,7 +182,7 @@ class SetTrace private constructor(private val bin: File, private val meta: File
             val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "traces").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val name = exercise.replace("\\", " ").replace("\"", "'")
-            val head = "\"version\":5,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
+            val head = "\"version\":6,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
                 "\"grid\":[${RepFeatures.GRID_W},${RepFeatures.GRID_H}],\"flow\":[${WeightTuning.FLOW_W},${WeightTuning.FLOW_H}]," +
                 "\"verticalIsX\":$verticalIsX,\"gravity\":$gravity,\"rotation\":$rotation"
             SetTrace(File(dir, "$stamp.bin"), File(dir, "$stamp.json"), head)

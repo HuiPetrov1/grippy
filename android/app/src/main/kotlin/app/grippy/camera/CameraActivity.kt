@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Grippy: the camera phone's screen — it watches, follows the hand and counts. Not part of upstream.
+// Grippy: the camera phone's screen — it finds the weight, follows it and counts. Not part of upstream.
 
 package app.grippy.camera
 
@@ -62,6 +62,12 @@ class CameraUi {
     var count by mutableIntStateOf(0)
     /** The followed hand, already mirrored for the screen when the front camera is used. */
     var hand by mutableStateOf<FloatArray?>(null)
+    /** The weight's box (left, top, right, bottom, fractions of the picture as shown), while it is followed. */
+    var weight by mutableStateOf<FloatArray?>(null)
+    /** The weight is in the picture. */
+    var seen by mutableStateOf(false)
+    /** What the person has to do so the weight can be seen, or "". */
+    var hint by mutableStateOf("")
     var aspect by mutableFloatStateOf(0.75f)
     var fps by mutableIntStateOf(0)
     /** How many frames a second the hand model gets through. */
@@ -75,6 +81,8 @@ class CameraUi {
     /** The last finished set, shown until the next one starts. */
     var last by mutableStateOf<CamEvent.Summary?>(null)
     var byLink by mutableStateOf(false)
+    /** Whether the TV is being reached, one short line ("" without a TV link). */
+    var tv by mutableStateOf("")
 }
 
 class CameraActivity : ComponentActivity() {
@@ -99,6 +107,7 @@ class CameraActivity : ComponentActivity() {
     private val startNanos = System.nanoTime()
     private var lastFrameSentAt = 0.0
     private var lastViewSentAt = 0.0
+    private var lastHandAt = 0.0
     /** The camera buffer's x axis runs along the phone's long side (true for nearly every phone's cameras). */
     @Volatile private var bufferXAlongDeviceY = true
     /** Gravity as the phone feels it (x across the screen, y along it, z out of it); zeros until known. */
@@ -134,7 +143,7 @@ class CameraActivity : ComponentActivity() {
         analysisExecutor = Executors.newSingleThreadExecutor()
         handExecutor = Executors.newSingleThreadExecutor()
         tones = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull()
-        tv = TvStream(this)
+        tv = TvStream(this) { line -> runOnUiThread { ui.tv = line } }
         ui.byLink = intent.getBooleanExtra(BY_LINK, false)
         ui.front = CameraRole.frontCamera(this)
         CamHub.screenOpen.value = true
@@ -236,9 +245,9 @@ class CameraActivity : ComponentActivity() {
             val show = Preview.Builder().setResolutionSelector(fourByThree.build())
                 .apply { if (rate != null) setTargetFrameRate(Range(rate.lower, rate.upper)) }
                 .build().also { it.setSurfaceProvider(view.surfaceProvider) }
-            // For the TV's zoomed picture the camera looks at twice the pixels each way; the counting still reads
-            // 640×480 of them (every second pixel, see [shrink]), so it costs the counting only the conversion.
-            val size = if (tv.wanted) Size(1280, 960) else Size(640, 480)
+            // 1280×960: the plates are followed at this resolution (a rep may be 10–20 of its pixels), and the TV's
+            // zoomed picture is cut from it. The small pictures are made from every second pixel ([shrink]).
+            val size = Size(1280, 960)
             val look = ImageAnalysis.Builder()
                 .setResolutionSelector(
                     fourByThree.setResolutionStrategy(
@@ -321,10 +330,11 @@ class CameraActivity : ComponentActivity() {
         countingFrom = now
         val exercise = ui.exercise
         val front = ui.front
-        tv.counting(exercise)
         analysisExecutor.execute {
             val upDownIsX = verticalIsX()
-            session?.begin(now, upDownIsX, uprightRotation(lastRotation))
+            session?.begin(now)
+            // Here, after the counter started again, so no count of the set before reaches the new one on the TV.
+            tv.counting(exercise)
             trace?.discard()
             trace = if (CameraRole.keepTraces(this)) {
                 SetTrace.open(this, exercise, hand, front, ui.aspect, upDownIsX, "[$gravityX,$gravityY,$gravityZ]", lastRotation)
@@ -345,7 +355,7 @@ class CameraActivity : ComponentActivity() {
         ending = true
         analysisExecutor.execute {
             val summary = session?.end() ?: return@execute
-            trace?.finish(summary, session?.liveEnd?.second); trace = null
+            trace?.finish(summary, session?.liveEnd?.second, session?.facts() ?: ""); trace = null
             CamHub.events.tryEmit(summary)
             tv.ended(session?.liveEnd, summary.reps.size, summary.durationMs)
             runOnUiThread {
@@ -394,9 +404,13 @@ class CameraActivity : ComponentActivity() {
         val rotation = image.imageInfo.rotationDegrees
         val upright = if (rotation % 180 == 0) image.width.toFloat() / image.height else image.height.toFloat() / image.width
         lastRotation = rotation
+        val turn = uprightRotation(rotation)
         val luma = runCatching { shrink(image) }.onFailure { Log.w(TAG, "shrink failed", it) }.getOrNull()
         val flow = if (luma != null) flowGrid() else null
-        if (tracker != null && handBusy.compareAndSet(false, true)) {
+        // The hand model is only a ruler for centimetres now, and its picture is a copy of the whole 1280×960
+        // frame made on this thread: once a second is plenty, and leaves the thread to the plates.
+        if (tracker != null && t - lastHandAt >= HAND_EVERY_SEC && handBusy.compareAndSet(false, true)) {
+            lastHandAt = t
             val bitmap = runCatching { handPicture(image) }.getOrNull()
             val sent = bitmap != null && runCatching {
                 handExecutor.execute {
@@ -408,24 +422,36 @@ class CameraActivity : ComponentActivity() {
             }.isSuccess
             if (!sent) { bitmap?.recycle(); handBusy.set(false) }
         }
-        // The TV's picture is cut from this frame now (it is copied out; the rest happens on its own thread),
-        // framed by what the last frame showed.
-        runCatching { tv.frame(image, t, uprightRotation(rotation), upright, session?.weightTiles(), session?.weightBox()) }
-        image.close()
-        if (luma == null) return
         val reps = session ?: RepSession(upright).also { session = it }
-        val out = reps.picture(t, luma, flow)
+        // The plates are found and followed in this frame while it is still open, at the camera's own resolution:
+        // only a small window around each is read ([PlateTracker]), and the small picture made by [shrink].
+        val out = if (luma == null) null else runCatching {
+            val plane = image.planes[0]
+            val grey = BufferGrey(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride, turn)
+            val small = BufferGrey.upright(searchGrid(), SEARCH_W, SEARCH_H, turn)
+            val sw = if (turn % 180 == 0) SEARCH_W else SEARCH_H
+            val sh = if (turn % 180 == 0) SEARCH_H else SEARCH_W
+            reps.picture(t, grey, small, sw, sh, image.width.toDouble() / SEARCH_W, turn).also { o ->
+                if (reps.counting) trace?.plate(t - countingFrom, o.seen, reps.plates, reps.view, grey.width, grey.height)
+            }
+        }.onFailure { Log.w(TAG, "following failed", it) }.getOrNull()
+        // The TV's picture is cut from this frame now (it is copied out; the rest happens on its own thread),
+        // framed by where the weight is.
+        runCatching { tv.frame(image, t, turn, upright, null, reps.weightBox()) }
+        image.close()
+        if (out == null) return
         if (reps.counting) {
-            trace?.picture(t - countingFrom, luma)
             if (flow != null) trace?.flow(t - countingFrom, flow)
+            reps.view?.reps?.forEachIndexed { i, r -> trace?.rep(t - countingFrom, out.count - reps.view!!.reps.size + 1 + i, r, countingFrom) }
             trace?.heights(out.live)
         }
-        tv.live(out.live)
+        // The count shown here is the TV's count (the measured reps only add detail to it).
+        tv.live(out.live, if (reps.counting) out.count else null)
         frames++
         show(out, upright)
         if (flow != null && t - lastViewSentAt >= VIEW_EVERY_SEC && CamHub.listeners.value > 0) {
             lastViewSentAt = t
-            val tiles = reps.weightTiles()?.let { w -> ByteArray(w.size) { (w[it] * 255.0).toInt().coerceIn(0, 255).toByte() } } ?: ByteArray(0)
+            val tiles = weightTiles(reps.weightBox())
             CamHub.events.tryEmit(CamEvent.View(((rotation % 360 + 360) % 360) / 90, ui.front, flow, tiles))
         }
     }
@@ -435,10 +461,14 @@ class CameraActivity : ComponentActivity() {
         val reps = session ?: return
         val out = reps.hands(t, hands)
         if (reps.counting && t >= countingFrom) trace?.hands(t - countingFrom, hands)
-        tv.live(out.live)
+        tv.live(out.live, if (reps.counting) out.count else null)
         handFrames++
         show(out, upright)
     }
+
+    private var lastSeen = false
+    private var lastHint: String? = null
+    private var lastFps = 0
 
     /** Sends what changed to the main phone and the screen. Analysis thread. */
     private fun show(out: RepSession.Output, upright: Float) {
@@ -448,9 +478,15 @@ class CameraActivity : ComponentActivity() {
             val handFps = Math.round(handFrames / (now - fpsFrom)).toInt()
             frames = 0; handFrames = 0; fpsFrom = now
             runOnUiThread { ui.fps = fps; ui.handFps = handFps }
-            tv.status(out.tracking, fps)
+            tv.status(out.tracking, fps, out.seen, out.hint)
+            lastFps = fps
+        } else if (out.seen != lastSeen || out.hint != lastHint) {
+            // Aiming: "weight found" or the hint reaches the TV at once, not with the next second.
+            tv.status(out.tracking, lastFps, out.seen, out.hint)
         }
+        lastSeen = out.seen; lastHint = out.hint
         val front = ui.front
+        val box = out.weight?.let { b -> if (front) floatArrayOf(1f - b[2].toFloat(), b[1].toFloat(), 1f - b[0].toFloat(), b[3].toFloat()) else FloatArray(4) { b[it].toFloat() } }
         val shown = out.hand?.points?.let { p -> if (front) FloatArray(p.size) { i -> if (i % 2 == 0) 1f - p[i] else p[i] } else p }
         val counting = session?.counting == true
         out.newReps.forEachIndexed { i, mark ->
@@ -469,6 +505,9 @@ class CameraActivity : ComponentActivity() {
         }
         runOnUiThread {
             ui.hand = shown
+            ui.weight = box
+            ui.seen = out.seen
+            ui.hint = out.hint ?: ""
             ui.aspect = upright
             ui.tracking = out.tracking
             ui.signal = out.signal
@@ -490,7 +529,24 @@ class CameraActivity : ComponentActivity() {
     private val counts = IntArray(RepFeatures.GRID_DIM)
     private val flowSums = IntArray(WeightTuning.FLOW_DIM)
     private val flowCounts = IntArray(WeightTuning.FLOW_DIM)
+    private val searchSums = IntArray(SEARCH_W * SEARCH_H)
+    private val searchCounts = IntArray(SEARCH_W * SEARCH_H)
     private var row = ByteArray(0)
+
+    /** The frame [shrink] just read as [SEARCH_W]×[SEARCH_H] block means (grey 0…255), buffer orientation: for finding the plates. */
+    private fun searchGrid(): FloatArray =
+        FloatArray(SEARCH_W * SEARCH_H) { i -> if (searchCounts[i] == 0) 0f else searchSums[i] / (searchCounts[i] * 256f) }
+
+    /** Which of the 64×48 picture's tiles the weight's box covers (255) — what the main phone's preview marks. */
+    private fun weightTiles(box: DoubleArray?): ByteArray {
+        if (box == null) return ByteArray(0)
+        return ByteArray(WeightTuning.TILES) { k ->
+            val x0 = (k % WeightTuning.TILES_X) * WeightTuning.TILE_STEP.toDouble()
+            val y0 = (k / WeightTuning.TILES_X) * WeightTuning.TILE_STEP.toDouble()
+            val over = x0 < box[2] && x0 + WeightTuning.TILE > box[0] && y0 < box[3] && y0 + WeightTuning.TILE > box[1]
+            if (over) -1 else 0
+        }
+    }
 
     /** The frame [shrink] just read, at [WeightTuning.FLOW_W]×[WeightTuning.FLOW_H]: for following the weight. */
     private fun flowGrid(): ByteArray =
@@ -522,17 +578,19 @@ class CameraActivity : ComponentActivity() {
         val gw = RepFeatures.GRID_W
         val gh = RepFeatures.GRID_H
         if (row.size < w * step) row = ByteArray(w * step)
-        sums.fill(0); counts.fill(0); flowSums.fill(0); flowCounts.fill(0)
+        sums.fill(0); counts.fill(0); flowSums.fill(0); flowCounts.fill(0); searchSums.fill(0); searchCounts.fill(0)
         val fw = WeightTuning.FLOW_W
         val fh = WeightTuning.FLOW_H
         val column = IntArray(w) { x -> x * gw / w }
         val flowColumn = IntArray(w) { x -> x * fw / w }
+        val searchColumn = IntArray(w) { x -> x * SEARCH_W / w }
         val skip = maxOf(1, w / 640)
         for (y in 0 until h step skip) {
             buffer.position(y * stride)
             buffer.get(row, 0, minOf(w * step, buffer.remaining()))
             val base = (y * gh / h) * gw
             val flowBase = (y * fh / h) * fw
+            val searchBase = (y * SEARCH_H / h) * SEARCH_W
             var o = 0
             for (x in 0 until w step skip) {
                 val r = row[o].toInt() and 0xFF
@@ -545,6 +603,9 @@ class CameraActivity : ComponentActivity() {
                 val flowCell = flowBase + flowColumn[x]
                 flowSums[flowCell] += grey
                 flowCounts[flowCell]++
+                val searchCell = searchBase + searchColumn[x]
+                searchSums[searchCell] += grey
+                searchCounts[searchCell]++
                 o += step * skip
             }
         }
@@ -558,7 +619,11 @@ class CameraActivity : ComponentActivity() {
         private const val FRAME_EVERY_SEC = 0.1
         private const val STATUS_EVERY_SEC = 2.0
         private const val VIEW_EVERY_SEC = 1.0
+        private const val HAND_EVERY_SEC = 1.0
         private const val ALONE_CLOSE_MS = 90_000L
+        /** The small picture the plates are looked for in: 160×120 cells (8×8 pixels of a 1280×960 frame). */
+        private const val SEARCH_W = 160
+        private const val SEARCH_H = 120
 
         fun intent(context: Context, byLink: Boolean): Intent =
             Intent(context, CameraActivity::class.java).putExtra(BY_LINK, byLink)

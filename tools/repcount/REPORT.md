@@ -1,5 +1,73 @@
 # Rep counting from a stationary phone camera — FINAL REPORT
 
+## Run 6 (2026-12-02): the plates, and nothing else
+
+**Why.** The first real set (wrist extension with a strap, 4 kg): small black plates on a light floor at the very
+bottom of a portrait picture, partly cut off, lifted about 1.5 % of the picture's height per rep (less than one cell
+of the 64x48 picture), while the forearm, hand and body moved far more. The tile counter (run 5) followed what moved
+most, the old counters followed movement in general: "47 reps" in 25 s, the hand followed, reps late and in bursts.
+
+**Change** (`camera/PlateTracker.kt`, reference `.lab/plate/plate.py`; the old counters are no longer used):
+- Find, on a ~120-cell-wide small picture (made in the same pass as the other small pictures): blobs darker than
+  their surroundings at three levels, a strap cut off first (opening across), kept when compact, plate-sized and
+  low in the picture; pieces of a bigger non-plate blob (trouser legs) marked down. On the real set's resting frame
+  the plates score 0.41 (first), a dark block 0.36, a gripper handle 0.25; before this scoring they were 6th.
+- Follow at the camera's resolution (1280x960 always now): a reference patch with room above the plate (its top
+  edge pins the height; the bottom may be cut off), normalised cross-correlation, coarse then pixel steps, parabola:
+  a fraction of a pixel. Never updated while it moves: no drift. If the plate changes its look (tips, is covered),
+  its look of a moment ago takes over until the reference matches again.
+- The phone's shake from still, edged patches of the room (median of at least two agreeing; chosen after a second
+  of watching what moves) and taken out.
+- Count at the turn: a rise of at least max(3.5 % of the plate's width, 2.5 px, 7 x the height's noise, 35 % of the
+  usual rise), counted when it has come back down 30 % of it; the next rep needs 60 % of the way down first.
+- Up to 4 candidates followed until one lifts; one that lifts like a weight and looks somewhat like plates is the
+  weight; otherwise the best-looking one. Nothing else is ever counted: without the plates, the hint "Can't see the
+  weight: move the camera so the plates are in the picture" and no count.
+- One count: the main phone's reps, the TV's count and the reps measured for the TV (LiveSet) are the same reps.
+
+**Bench** (`.lab/plate/bench.py`, made-up sets of the real scene at 960x1280, 30 fps, 25 reps unless said; noise,
+exposure flicker and a wandering shake of about 1-2 px in all; "late" = counted after the true top (middle of the
+hold), median / worst; height = rms error of the drawn height against the plate's true height after one offset):
+
+| set | true | counted | late (s) | height (px) |
+|---|---|---|---|---|
+| base: lift 1.5 % (19 px), plate 0.19 of the width, cut off at the edge | 25 | 25 | 0.31 / 0.37 | 0.18 |
+| tiny: lift 1 % (13 px), smaller plate, noise 6 | 25 | 25 | 0.27 / 0.34 | 0.22 |
+| big: lift 3 % | 25 | 25 | 0.27 / 0.36 | 0.26 |
+| edge: plate more than half cut off | 25 | 25 | 0.29 / 0.37 | 0.19 |
+| shake: 3 px wandering shake, rotation, flicker 8 % | 25 | 25 | 0.29 / 0.37 | 0.51 |
+| fast: 40 reps of 0.5-0.7 s | 40 | 40 | 0.14 / 0.18 | 0.23 |
+| slow: 10 grinding reps, holds of 0.3-1 s | 10 | 10 | 0.81 / 0.83 (the hold) | 0.24 |
+| far: everything half the size (lift 10 px) | 25 | 25 | 0.30 / 0.38 | 0.29 |
+| far and 1 % (6 px lifts), noise 6 | 25 | 25 | 0.30 / 0.38 | 0.23 |
+| swing: the plate swings 25 px sideways | 25 | 25 | 0.29 / 0.36 | 0.22 |
+| big body: sway 70 px, hand 5x the lift | 25 | 25 | 0.30 / 0.38 | 0.20 |
+| dim: a third of the light, noise 7 | 25 | 25 | 0.30 / 0.37 | 0.31 |
+| tilted phone (4 degrees) | 25 | 25 | 0.30 / 0.39 | 2.26 |
+| tip: a single plate tips up as it is lifted | 25 | 25 | 0.39 / 0.46 | 6.2 (reads its top edge) |
+| no plates in view, the arm "lifting" | 0 | 0 | - | - |
+| plates still, arm and body moving | 0 | 0 | - | - |
+
+No rep was counted twice and none came in a burst (each is counted on its own frame, 0.14-0.4 s after its top).
+
+**Lab clips** (internet videos; plates hanging at mid-height from a strap, mostly in front of dark clothes): these
+are not the scene this is for, and it does not do well on them: plateA 1 of 6, plateB 3 of 14, redP (a red plate)
+7 of 10, plateC 5 where 0 or 2 is right, pronDrop 0 of 3. The hanging plate is part of the dark-clothes blob and
+ranks low; legs and sleeves bobbing with the reps were taken for the weight until `MOVE_SCORE` stopped it (a run
+without it "counted" plateB's 14 from the man's legs). Following movement in general would count them, and that is
+exactly what the person does not want.
+
+**Parity.** `PlateBenchTests` replays three clips (two made-up, plateB) frame by frame through the Kotlin port
+against plate.py: the same count on every frame, heights identical (0.000 px rms) on two, 0.08 px rms on the shaking
+one. Cost: 0.4 ms a frame for the tracker at 960x1280 on this PC's JVM (about 335 000 patch samples compared a
+frame while 4 candidates and 4 anchors are followed; once the weight has two reps in a set only it is followed);
+estimated 2-4 ms on a mid-range phone, plus the existing small-picture pass.
+
+**Not verified.** No real footage of the scene moving: the recorder got only the other agent's simulator and test
+pictures. The real resting frame is the only real picture the finder was checked on. Unknown: whether the real
+plates tip when lifted, whether the strap and a foot cover them, the real noise, the phone's real shake, the real
+frame rate with 1280x960 analysis always on. The v6 trace (`eval.py --plate`) shows all of it after the next set.
+
 Status: final (run 3, 2026-11-23). Everything below was measured with the files in this folder; what could not be
 verified is listed at the end.
 

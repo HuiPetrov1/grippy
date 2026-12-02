@@ -45,8 +45,8 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   Android still needs allowed for the phone to wake by itself; Xiaomi has two extra switches
   of its own that an app cannot read.
 - **Main phone:** Measure → "Reps · camera" → hands and "Start after". The camera phone lights
-  its screen, opens the camera on top of its lock screen (it is never unlocked), finds your
-  hand and counts until you press Stop. The count, time and tempo are saved to the exercise
+  its screen, opens the camera on top of its lock screen (it is never unlocked), finds the
+  weight and counts until you press Stop. The count, time and tempo are saved to the exercise
   like any measurement; the count can be corrected before saving.
 - **What crosses between the phones:** the count, each rep's time, the hand as 21 points for
   a small preview, a movement signal, and about once a second a 64×48 brightness thumbnail with the
@@ -58,43 +58,37 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
 - **What leaves the camera phone (the TV):** with a TV link from the main phone (Settings → TV dashboard there)
   and "Show sets live on the TV" on (camera phone, Settings → Camera phone; on by default once a link has
   arrived), the camera phone talks to the person's own Fitboard over a WebSocket while its camera is open
-  (`fitboard/FitboardLive.kt`; the protocol is Fitboard's `docs/live-protocol.md`): the set's phase, the
-  weight's own height 20–30 times a second, each rep's numbers and how close to failure the set is. **While a TV
-  watches, and only then, it also sends pictures:** about 14 a second, a zoomed cut of the camera's view around
-  the forearm, the hand, the strap and the weight (480×640 JPEG, under 40 KB), with a mark on the weight. They go
-  to that Fitboard and nowhere else; the phone keeps none of them. No other photos or video leave the camera
-  phone. With the switch off, or without a link, nothing goes to the TV at all.
-- **The TV's numbers** (`WeightHeight.kt`, `LiveSet.kt`, `Fatigue.kt`): the weight's height is followed on its
-  own, apart from the hand and the arm: it hangs, so it is the lowest part of what moves together; when the two
-  cannot be told apart (a very short strap) the hand and the weight are followed together. Per rep: the time up,
-  the time down, its range and lifting speed against the first 3 reps, and the range in centimetres only when
-  the hand model saw the hand steadily (the palm as a ruler, ±10 %). Closeness to failure follows
-  velocity-based training: the lifts' loss of speed (failure taken at half the first reps' speed), a shrinking
-  range, longer pauses, and a lift that stalls part way up (reported at once, mid-rep).
-- **How it counts, first choice — the weight:** the exercises this is used for have a weight hanging
-  from a strap that goes up and down. Every frame is shrunk to 64×48 brightness values; for each of
-  165 overlapping tiles the phone works out how far the tile's contents moved up or down since the frame
-  before (`FlowField`, Lucas–Kanade; "up and down" comes from the gravity sensor, so it holds whichever
-  way the phone stands). The tiles that move together are the weight, the strap and the hand; their
-  summed movement is one number, and each rise and return of it is a rep (`WeightCounter` in
-  `WeightCounter.kt`). It waits for 3 alike reps, then counts each one as it comes back down. Sideways
-  swinging of the weight is not measured; movement elsewhere in the picture does not reach the number;
-  when the weight is put down (it leaves the band the reps moved in) counting stops, and it only resumes
-  for 5 alike reps in the same place at the same size and pace. Once the weight has been found in a set,
-  the count is this counter's and nothing else's. Measured in `tools/repcount/REPORT.md`, "Run 5";
-  `WeightReferenceTests` checks the port against the reference when `GRIPPY_WEIGHTLAB` points at the lab's
-  fixtures.
-- **How it counts, otherwise (no weight found going up and down):** every frame is also shrunk to a 32×24
-  brightness grid (each cell the average of its block of pixels). MediaPipe's hand model (Apache-2.0,
-  bundled as `assets/hand_landmarker.task`, runs on the phone, on its own thread) looks at the newest
-  frame whenever it is free and gives up to two hands. Six counters run side by side (`RepCounter.kt`):
-  the picture, hand A and hand B, each counted as it is and "fast" (minus its 1-second trend, short reps
-  only: small quick reps riding on a slower sway of the arm or body). Each learns the direction the
-  movement goes, waits for 3 alike reps, then counts every return home; the set's count is the highest,
-  and a fast counter only counts once it has 8 evenly spaced reps and 3× the best slow count. It is a
-  port of `tools/repcount/repcounter.py`, measured on 21 real exercise clips plus quick-rep sets
-  (`tools/repcount/REPORT.md`); `RepCounterReferenceTests` checks the port against it when
-  `GRIPPY_REPLAB` points at the lab's fixtures.
+  (`fitboard/FitboardLive.kt`; the protocol is Fitboard's `docs/live-protocol.md`, 1.2): the set's phase and its
+  count, the weight's own height 20–30 times a second, each rep the moment it is counted and then its numbers, and
+  how close to failure the set is. **While a TV watches, and only then, it also sends pictures**, on a second
+  WebSocket of their own so they can never hold up a rep: up to 12 a second (fewer when the network lags: a
+  picture is skipped, never queued), 480×640 JPEG under 40 KB at most, and smaller when the Fitboard asks
+  (a slow TV takes in small pictures faster: down to 96×128, 3 KB). Before a set (resting, counting down) a picture is
+  the camera's whole view, so it can be aimed from the TV; while counting it is a zoomed cut around the forearm,
+  the hand, the strap and the weight, with a mark on the weight. They go to that Fitboard and nowhere else; the
+  phone keeps none of them. No other photos or video leave the camera phone. With the switch off, or without a
+  link, nothing goes to the TV at all. The camera phone's screen says whether the TV is reached ("TV: live",
+  "TV: no internet on this phone", "TV: key refused", …).
+- **The TV's numbers** (`PlateTracker.kt`, `LiveSet.kt`, `Fatigue.kt`): the height that is drawn is the
+  plates' own height, measured at the camera's resolution to a fraction of a pixel against one reference
+  picture of them, so it cannot drift. Per rep: the time up, the time down, its range and lifting speed against
+  the first 3 reps, and the range in centimetres only when the hand model saw the hand steadily (the palm as a
+  ruler, ±10 %; the hand model is asked once a second and is used for nothing else). Closeness to failure
+  follows velocity-based training: the lifts' loss of speed (failure taken at half the first reps' speed), a
+  shrinking range, longer pauses, and a lift that stalls part way up (reported at once, mid-rep).
+- **How it counts: the weight, or nothing** (`PlateTracker.kt`; why and how is in its header). The exercises
+  this is used for lift dark plates by a strap. The plates are *found* by what they look like and where they
+  are (dark, compact, plate-sized, low in the picture) in a small copy of the frame, before anything moves, so
+  the person can aim the camera ("Weight found", a box around them). They are *followed* in the full 1280×960
+  frame, in a small window around them, and *confirmed* by going up and down like a lifted weight. A rep is
+  counted the moment the plates have come 30 % back down from the top of a lift, once. There is one count:
+  the main phone's, the TV's and the measured reps are the same reps. When the plates cannot be seen nothing
+  is counted and the screens say "Can't see the weight: move the camera so the plates are in the picture"; it
+  never falls back to the hand or to movement in general (the first real set, 2 Dec 2026, did, and counted the
+  hand). The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
+  `PlateBenchTests` checks the Kotlin against the Python reference when `GRIPPY_PLATELAB` points at the
+  lab's fixtures. Not yet proven on real footage of the real room. `WeightCounter.kt` and `RepCounter.kt` (the
+  tile and hand counters it replaced) are kept but no longer used by the camera.
 - **Framing:** phone on a stand; **the weight in the picture** for the whole rep, with the strap and the
   hand if possible; nothing else moving up and down near it. The main phone's camera view shows the
   picture and tints what is being followed green ("Following the weight"). The count appears after the

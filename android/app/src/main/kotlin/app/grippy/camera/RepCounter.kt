@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // Grippy: counting reps from what the camera sees. Pure maths, no Android. Not part of upstream.
 //
+// No longer used by the camera (since 2 Dec 2026 the camera follows the plates only: PlateTracker.kt; it never
+// falls back to the hand or to movement in general). Kept as the port of the lab's reference counter, for replaying
+// older traces and for its tests; RepMark and the grid sizes here are still used.
+//
 // A line-for-line port of the reference counter (repcounter.py) that was measured on 21 real exercise
 // clips: wrist curls and extensions, radial/ulnar deviation, pronation/supination, grippers, plus clips
 // with no reps. Every constant below carries the reason for its value from those measurements; change

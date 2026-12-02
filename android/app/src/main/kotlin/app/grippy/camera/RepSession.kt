@@ -1,158 +1,209 @@
 // SPDX-License-Identifier: MPL-2.0
-// Grippy: one stretch of the camera being open — it shows the hand and counts sets when told to.
+// Grippy: one stretch of the camera being open — it finds the weight, follows it, and counts sets when told to.
 // No Android in here, so it can be replayed in tests. Not part of upstream.
 
 package app.grippy.camera
+
+import kotlin.math.max
+import kotlin.math.min
 
 /** One hand as the camera saw it: 21 points as x, y pairs (0…1 of the upright picture). */
 class SeenHand(val points: FloatArray)
 
 /**
- * Wraps [RepCounter] for the camera screen: counting only between [begin] and [end], the hand to draw always.
- * The picture comes every camera frame ([picture]); the hands come when the hand model has looked at a
- * frame ([hands]), usually a few frames later and not for every frame. Not thread-safe: call from one thread.
+ * Wraps [PlateTracker] for the camera screen. The weight is looked for and followed all the time the camera is open
+ * (so the person can aim the camera before the set: [Output.seen], [Output.hint], [Output.weight]); reps are counted
+ * only between [begin] and [end]. Only the weight is ever counted: when it cannot be seen, nothing is (there is no
+ * falling back to the hand or to movement in general any more). One count: the reps sent to the main phone
+ * ([Output.newReps]), the count the TV shows ([Output.count]) and the reps measured for the TV ([LiveSet]) are the
+ * same reps with the same numbers. Not thread-safe: call from one thread.
  */
 class RepSession(aspect: Float) {
     class Output(
         val count: Int,
-        /** −100 (home) … 100 (far side) of the movement being followed. */
+        /** −100 (bottom) … 100 (top) of the weight's recent movement. */
         val signal: Int,
         val tracking: Tracking,
         val newReps: List<RepMark>,
-        /** The hand to draw now, if any. */
-        val hand: SeenHand?,
+        /** The hand to draw: none any more (only the weight is followed). */
+        val hand: SeenHand? = null,
         /** For the TV: the weight's height, reps measured, the reference and fatigue (empty when not counting). */
         val live: List<LiveOut> = emptyList(),
+        /** The weight is in the picture and followed (steadied: a moment's doubt does not flicker it). */
+        val seen: Boolean = false,
+        /** One plain line when the person has to do something, else null. */
+        val hint: String? = null,
+        /** The weight's box, fractions of the upright picture (left, top, right, bottom), while it is followed. */
+        val weight: DoubleArray? = null,
+        /** How sure the following is (the match of the weight's patch, 0…1). */
+        val sure: Double = 0.0,
     )
 
-    private val counter = RepCounter(aspect.toDouble())
     private val aspect = aspect.toDouble()
-    /** The set measured for the TV ([LiveSet]); null when up and down in the picture is not known. */
+    private var tracker = PlateTracker()
+    private var rotation = -1
+    private var size = 0 to 0
+    /** The set measured for the TV ([LiveSet]). */
     private var live: LiveSet? = null
-    /** Weight reps already passed to [live]. */
-    private var liveSeen = 0
-    /** Reps of the other counters already passed to [live]. */
-    private var plainSeen = 0
     /** What [end] made of the set for the TV: its last measurements and the summary. */
     var liveEnd: Pair<List<LiveOut>, LiveSummary>? = null
         private set
-
     var counting = false
         private set
     private var beganAt = 0.0
-    private var firstFrameAt: Double? = null
     private var lastT = 0.0
-    private var seen: List<SeenHand> = emptyList()
+    private val marks = ArrayList<RepMark>()
+    private var everSeen = false
+    // Seen, steadied: it turns false only after a while unseen, true after a moment seen.
+    private var seenNow = false
+    private var seenSince = Double.NaN
+    private var unseenSince = Double.NaN
+    private var last = Output(0, 0, Tracking.None, emptyList())
+    private var lastView: PlateView? = null
+    private val heights = ArrayDeque<Pair<Double, Double>>()
 
-    /** Reps carry times from the first frame after begin(); the set's clock starts at begin(). */
-    private val offsetMs: Int get() = (((firstFrameAt ?: beganAt) - beganAt) * 1000).toInt()
+    val reps: List<RepMark> get() = marks.toList()
+    val count: Int get() = marks.size
 
-    val reps: List<RepMark> get() = counter.reps.map { it.copy(tMs = it.tMs + offsetMs) }
+    /** The tracker, for the trace (what was found, where, how sure). */
+    val plates: PlateTracker get() = tracker
+    val view: PlateView? get() = lastView
 
     /**
-     * [luma]: the picture shrunk to [RepFeatures.GRID_W]×[RepFeatures.GRID_H] brightness bytes. [flow]: the same
-     * frame at [WeightTuning.FLOW_W]×[WeightTuning.FLOW_H], for following the weight (null: not available).
+     * One camera frame. [grey]: the upright picture at the camera's resolution; [small]: the same as block means
+     * ([sw] × [sh] cells, row-major, upright), each [block] pixels. [rotation]: clockwise degrees that made it
+     * upright (a change starts the finding again).
      */
-    fun picture(t: Double, luma: ByteArray, flow: ByteArray? = null): Output {
-        lastT = maxOf(lastT, t)
-        if (!counting) return idle()
-        if (firstFrameAt == null) firstFrameAt = t
-        val out = counter.pushPicture(t, luma)
-        if (flow == null) return output(out)
-        val both = counter.pushFlow(t, flow)
-        val measured = ArrayList<LiveOut>()
-        live?.let { set ->
-            measured += set.frame(t - beganAt, counter.flowSpeeds, counter.weightTiles(), counter.weightLocked)
-            measured += weightReps(set)
+    fun picture(t: Double, grey: Grey, small: FloatArray, sw: Int, sh: Int, block: Double, rotation: Int): Output {
+        lastT = max(lastT, t)
+        if (rotation != this.rotation || size != (grey.width to grey.height)) {
+            // Turned: what was found is somewhere else now. The count of a set going on is kept.
+            this.rotation = rotation
+            size = grey.width to grey.height
+            tracker = PlateTracker().also { if (counting) it.begin() }
+            heights.clear()
         }
-        return output(RepCounter.Output(both.count, both.signal, out.newReps + both.newReps, both.source), measured)
-    }
-
-    /** Reps the weight counter counted since the last frame, measured on the weight's height. */
-    private fun weightReps(set: LiveSet): List<LiveOut> {
-        val reps = counter.weightReps
+        val v = tracker.push(t, grey, small, sw, sh, block)
+        lastView = v
+        val seen = steady(t, v.seen)
+        if (seen) everSeen = true
+        val y = v.height
+        if (y != null) {
+            heights.addLast(t to y)
+            while (heights.size > 2 && t - heights.first().first > SIGNAL_SEC) heights.removeFirst()
+        }
+        // Marked only when it is said to be seen: a box on something while the screen says "can't see the weight" would
+        // only confuse.
+        val box = v.box?.takeIf { seen }?.let { b -> doubleArrayOf(b[0] / grey.width, b[1] / grey.height, b[2] / grey.width, b[3] / grey.height) }
+        val tracking = if (seen) Tracking.Weight else Tracking.None
+        if (firstAt.isNaN()) firstAt = t
+        val hint = if (seen || t - firstAt < FIRST_LOOK_SEC) null else HINT
+        if (!counting) {
+            last = Output(0, signal(y), tracking, emptyList(), null, emptyList(), seen, hint, box, max(0.0, v.sure))
+            return last
+        }
         val out = ArrayList<LiveOut>()
-        val shift = (firstFrameAt ?: beganAt) - beganAt
-        while (liveSeen < reps.size) {
-            val r = reps[liveSeen]
-            liveSeen++
-            out += set.counted(liveSeen, r.t + shift, r.active, Math.rint(r.dur * 1000).toInt(), measurable = true)
-        }
-        return out
-    }
-
-    /** The weight's box in the flow picture (x0, y0, x1, y1 cells), while its height is followed. */
-    fun weightBox(): DoubleArray? = if (counting) live?.height?.bufferBox() else null
-
-    /** Which tiles of the flow picture the followed weight is in (0…1 each), if it is being followed. */
-    fun weightTiles(): DoubleArray? = if (counting) counter.weightTiles() else null
-
-    /** The hands the model found in the frame taken at [t] (none is an answer too: no hand there). */
-    fun hands(t: Double, found: List<SeenHand>): Output {
-        seen = found
-        if (!counting) return idle()
-        // A frame taken before the set began, whose hands were found after it: not part of the set.
-        if (t < beganAt) return output(counter.current())
-        if (firstFrameAt == null) firstFrameAt = t
-        val measured = live?.hands(found).orEmpty()
-        return output(counter.pushHands(t, found.map { it.points }), measured)
-    }
-
-    /** Both at once, for a frame the hand model saw straight away. */
-    fun frame(t: Double, found: List<SeenHand>, luma: ByteArray): Output {
-        val a = picture(t, luma)
-        val b = hands(t, found)
-        return Output(b.count, b.signal, b.tracking, a.newReps + b.newReps, b.hand, a.live + b.live)
-    }
-
-    private fun idle() = Output(0, 0, if (seen.isNotEmpty()) Tracking.Hand else Tracking.None, emptyList(), seen.firstOrNull())
-
-    private fun output(out: RepCounter.Output, measured: List<LiveOut> = emptyList()): Output {
-        val tracking = when {
-            out.source == RepCounter.Source.Weight -> Tracking.Weight
-            !out.source.picture -> Tracking.Hand
-            seen.isNotEmpty() && out.count == 0 -> Tracking.Hand
-            else -> Tracking.Motion
-        }
-        val second = out.source == RepCounter.Source.HandB || out.source == RepCounter.Source.HandBFast
-        val draw = if (second) seen.getOrNull(1) ?: seen.firstOrNull() else seen.firstOrNull()
-        val offset = offsetMs
-        val marks = out.newReps.map { it.copy(tMs = it.tMs + offset) }
-        var all = measured
         val set = live
-        if (set != null && out.source != RepCounter.Source.Weight && marks.isNotEmpty()) {
-            // Counted from the hand or the whole picture: no weight height to measure them on, just the reps.
-            val more = ArrayList(measured)
-            for (m in marks) {
-                plainSeen++
-                more += set.counted(plainSeen, m.tMs / 1000.0, m.durationMs / 1000.0, m.durationMs, measurable = false)
-            }
-            all = more
+        if (set != null) out += set.height(t - beganAt, y)
+        val fresh = ArrayList<RepMark>()
+        for (r in v.reps) {
+            val n = marks.size + 1
+            // Range: % of the usual rise (the median of the last 5 the counter saw).
+            val rises = tracker.chosen?.counter?.reps?.takeLast(5)?.map { it.rise }?.sorted()
+            val typical = rises?.takeIf { it.isNotEmpty() }?.let { it[it.size / 2] } ?: r.rise
+            val mark = RepMark(
+                ((r.t - beganAt) * 1000).toInt().coerceAtLeast(0),
+                // Roughly the whole rep: the lift, and a lowering about as long.
+                (2 * (r.top - r.start) * 1000).toInt().coerceAtLeast(0),
+                if (typical > 0) (r.rise / typical * 100).toInt() else 100,
+            )
+            marks += mark
+            fresh += mark
+            if (set != null) out += set.counted(n, r.t - beganAt, r.start - beganAt)
         }
-        return Output(out.count, (out.signal * 100).toInt(), tracking, marks, draw, all)
+        last = Output(marks.size, signal(y), tracking, fresh, null, out, seen, hint, box, max(0.0, v.sure))
+        return last
+    }
+
+    private var firstAt = Double.NaN
+
+    private fun steady(t: Double, seen: Boolean): Boolean {
+        if (seen) { unseenSince = Double.NaN; if (seenSince.isNaN()) seenSince = t } else { seenSince = Double.NaN; if (unseenSince.isNaN()) unseenSince = t }
+        seenNow = if (seenNow) seen || t - unseenSince < UNSEEN_SEC else seen && t - seenSince >= SEEN_SEC
+        return seenNow
+    }
+
+    /** Where the weight is in its recent movement, −100 bottom … 100 top (0 when it is not moving). */
+    private fun signal(y: Double?): Int {
+        if (y == null || heights.size < 2) return 0
+        var lo = Double.MAX_VALUE; var hi = -Double.MAX_VALUE
+        for ((_, h) in heights) { lo = min(lo, h); hi = max(hi, h) }
+        if (hi - lo < 0.004) return 0
+        return ((2 * (y - lo) / (hi - lo) - 1) * 100).toInt().coerceIn(-100, 100)
     }
 
     /**
-     * [verticalIsX]: the camera buffer's x axis is the upright picture's vertical (the phone stands upright).
-     * [rotation]: clockwise degrees that make the buffer upright, by gravity ([Upright.rotation]); without it (or
-     * when it disagrees with [verticalIsX]) the weight's height is not followed, only counted.
+     * The weight's box in the camera buffer's 64×48 cells (x0, y0, x1, y1), as [TvStream] and [LiveCrop] want it, or
+     * null when it is not followed.
      */
-    fun begin(t: Double, verticalIsX: Boolean = true, rotation: Int? = null) {
-        counter.begin(verticalIsX)
+    fun weightBox(): DoubleArray? {
+        val b = last.weight ?: return null
+        if (rotation < 0) return null
+        val (ax, ay) = LiveCrop.toBuffer(rotation, b[0], b[1])
+        val (bx, by) = LiveCrop.toBuffer(rotation, b[2], b[3])
+        return doubleArrayOf(
+            min(ax, bx) * WeightTuning.FLOW_W, min(ay, by) * WeightTuning.FLOW_H,
+            max(ax, bx) * WeightTuning.FLOW_W, max(ay, by) * WeightTuning.FLOW_H,
+        )
+    }
+
+    /** The hands the hand model found in the frame taken at [t]: only a ruler for centimetres now. */
+    fun hands(t: Double, found: List<SeenHand>): Output {
+        if (!counting || t < beganAt) return Output(last.count, last.signal, last.tracking, emptyList(), null, emptyList(), last.seen, last.hint, last.weight, last.sure)
+        val measured = live?.hands(found).orEmpty()
+        return Output(last.count, last.signal, last.tracking, emptyList(), null, measured, last.seen, last.hint, last.weight, last.sure)
+    }
+
+    /**
+     * What was taken for the weight, for the set's trace (JSON fields): its box when found and now (upright
+     * pixels), its width, how sure, the height's noise and the rise a rep needed (pixels), and each rep's rise.
+     */
+    fun facts(): String {
+        val c = tracker.chosen ?: return "\"plate\":null"
+        fun r(x: Double) = Math.round(x * 100) / 100.0
+        val rises = c.counter.reps.joinToString(",") { r(it.rise).toString() }
+        return "\"plate\":{\"found\":[${c.box.joinToString(",") { r(it).toString() }}],\"now\":[${c.now().joinToString(",") { r(it).toString() }}]," +
+            "\"picture\":[${size.first},${size.second}],\"width\":${r(c.unit)},\"sure\":${r(c.q)},\"noise\":${r(c.counter.noise())}," +
+            "\"need\":${r(c.counter.need())},\"anchors\":${tracker.steady.count},\"rises\":[$rises]}"
+    }
+
+    fun begin(t: Double) {
+        tracker.begin()
         counting = true
         beganAt = t
-        firstFrameAt = null
-        live = rotation?.let { Upright(it) }?.takeIf { it.verticalIsX == verticalIsX }?.let { LiveSet(it, aspect) }
-        liveSeen = 0
-        plainSeen = 0
+        marks.clear()
+        everSeen = seenNow
+        live = LiveSet(aspect)
         liveEnd = null
     }
 
     fun end(): CamEvent.Summary {
-        val last = counter.end()
+        tracker.end()
         counting = false
         liveEnd = live?.end(lastT - beganAt)
-        val tracking = if (last.source == RepCounter.Source.Weight) Tracking.Weight else if (last.source.picture) Tracking.Motion else Tracking.Hand
-        return CamEvent.Summary(((lastT - beganAt) * 1000).toInt().coerceAtLeast(0), tracking, reps)
+        val tracking = if (everSeen || marks.isNotEmpty()) Tracking.Weight else Tracking.None
+        return CamEvent.Summary(((lastT - beganAt) * 1000).toInt().coerceAtLeast(0), tracking, marks.toList())
+    }
+
+    companion object {
+        const val HINT = "Can't see the weight: move the camera so the plates are in the picture"
+        /** Seen for this long before it is said to be seen… */
+        const val SEEN_SEC = 0.2
+        /** …and unseen for this long before it is said not to be (a hand passing in front is not news). */
+        const val UNSEEN_SEC = 0.7
+        /** Right after the camera opens the first look takes a moment: no hint before it. */
+        const val FIRST_LOOK_SEC = 1.0
+        /** The signal (for the screen) is the position within the movement of this long. */
+        const val SIGNAL_SEC = 6.0
     }
 }

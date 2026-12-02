@@ -14,40 +14,34 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** The made-up scene of [WeightCounterTests] (buffer of a phone standing upright: up is the buffer's +x). */
-private val SCENE_UPRIGHT = Upright(270)
+/**
+ * A made-up set through the plates' counter and [LiveSet], the way [RepSession] does it: [up] is how far the plates
+ * are lifted at a time (pixels of a 640-pixel-tall picture, the plate 100 pixels wide).
+ */
+internal class Played(val outs: List<LiveOut>, val heights: List<Pair<Int, Double>>, val reps: Map<Int, LiveRep>, val tired: List<FatigueState>, val summary: LiveSummary, val set: LiveSet, val counted: Int)
 
-/** A made-up set through the counter and [LiveSet], the way [RepSession] does it. */
-internal class Played(val outs: List<LiveOut>, val heights: List<Pair<Int, Double>>, val reps: Map<Int, LiveRep>, val tired: List<FatigueState>, val summary: LiveSummary, val set: LiveSet)
-
-internal fun play(seconds: Double, up: Upright = SCENE_UPRIGHT, picture: (Double, Scene) -> ByteArray): Played {
-    val scene = Scene(3)
-    val counter = RepCounter(0.75, up.verticalIsX)
-    counter.begin()
-    val live = LiveSet(up, 0.75)
-    val still = ByteArray(RepTuning.GRID_DIM) { 100 }
+internal fun play(seconds: Double, up: (Double) -> Double): Played {
+    val counter = PlateCounter(100.0)
+    val live = LiveSet(0.75)
     val outs = ArrayList<LiveOut>()
-    var seen = 0
+    var n = 0
+    var noise = 7L
     for (i in 0 until (seconds * FPS).toInt()) {
         val t = i / FPS
-        counter.pushPicture(t, still)
-        counter.pushFlow(t, picture(t, scene))
-        outs += live.frame(t, counter.flowSpeeds, counter.weightTiles(), counter.weightLocked)
-        while (seen < counter.weightReps.size) {
-            val r = counter.weightReps[seen]
-            seen++
-            outs += live.counted(seen, r.t, r.active, (r.dur * 1000).toInt(), true)
-        }
+        noise = noise * 6364136223846793005L + 1442695040888963407L
+        val y = up(t) + 0.15 * (((noise ushr 33) % 2001) - 1000) / 1000.0
+        outs += live.height(t, (60 + y) / 640)
+        counter.push(t, y)?.let { r -> n++; outs += live.counted(n, r.t, r.start) }
     }
     val (last, summary) = live.end(seconds)
     outs += last
     val heights = outs.filterIsInstance<LiveOut.Samples>().flatMap { s -> s.ms.indices.map { s.ms[it] to s.y[it] } }
     val reps = LinkedHashMap<Int, LiveRep>()
     for (o in outs) if (o is LiveOut.Rep) reps[o.rep.n] = o.rep
-    return Played(outs, heights, reps, outs.filterIsInstance<LiveOut.Tired>().map { it.state }, summary, live)
+    return Played(outs, heights, reps, outs.filterIsInstance<LiveOut.Tired>().map { it.state }, summary, live, n)
 }
 
-/** [reps] lifts of [size] cells: [up] seconds up, [hold] at the top, [down] seconds down, [rest] at the bottom. */
+/** [reps] lifts of [size] pixels: [up] seconds up, [hold] at the top, [down] seconds down, [rest] at the bottom. */
 internal fun lifts(
     t: Double, reps: Int, size: Double, up: Double, down: Double, hold: Double = 0.0, rest: Double = 0.4, from: Double = 2.0,
     speed: (Int) -> Double = { 1.0 }, range: (Int) -> Double = { 1.0 }, stallAt: Int = -1,
@@ -88,52 +82,7 @@ internal fun lifts(
     return 0.0
 }
 
-class WeightHeightTests {
-    @Test
-    fun theWeightsHeightFollowsTheLiftsInPlaceAndSize() {
-        // 12 lifts of 3 cells: 0.8 s up, 0.3 s at the top, 1 s down, 0.5 s at the bottom.
-        val p = play(2.0 + 12 * 2.6 + 2.0) { t, s -> s.frame(lifts(t, 12, 3.0, 0.8, 1.0, 0.3, 0.5)) }
-        assertEquals(12, p.reps.size)
-        assertTrue("heights sent: ${p.heights.size}", p.heights.size > 600)
-        // The plate starts at buffer x 18.6–20 of 64 and up is +x: its height is about 0.3 of the picture.
-        val ys = p.heights.map { it.second }.sorted()
-        val lo = ys[ys.size / 20]
-        val hi = ys[ys.size * 19 / 20]
-        assertTrue("bottom $lo", lo in 0.2..0.45)
-        // 3 cells of 64 is 0.047 of the picture; tile flow under-reads a little, never wildly.
-        assertTrue("range ${hi - lo}", hi - lo in 0.025..0.07)
-        // Heights from before the counter was sure (the first 3 lifts) are there too, oldest first.
-        assertTrue("first height at ${p.heights.first().first}", p.heights.first().first < 3_000)
-        assertTrue(p.heights.zipWithNext().all { (a, b) -> b.first > a.first })
-    }
-
-    @Test
-    fun theArmAboveTheWeightIsNotFollowed() {
-        // Something bright (an arm) high above the plate moves with it: the box stays on the plate.
-        val p = play(2.0 + 12 * 2.2 + 2.0) { t, s ->
-            val lift = lifts(t, 12, 2.0, 0.7, 0.9, 0.2, 0.4)
-            s.frame(lift, arm = 44.0 + lift, armSide = 21.0)
-        }
-        assertTrue("reps ${p.reps.size}", p.reps.size >= 10)
-        val box = p.set.height.bufferBox()
-        assertTrue("following", box != null)
-        // The plate is at buffer x 18.6–20 (+ lift); the arm at 44–58.
-        assertTrue("box x ${box!![0]}–${box[2]}", box[0] < 30)
-    }
-
-    @Test
-    fun nothingIsFollowedOnceTheWeightIsPutDown() {
-        val end = 2.0 + 20 * 1.0
-        val p = play(end + 8.0) { t, s ->
-            val down = if (t > end) -9.0 * minOf(1.0, t - end) else 0.0
-            val lift = if (t in 2.0..end) 1.0 * (0.5 - 0.5 * cos(2 * PI * (t - 2.0))) else 0.0
-            s.frame(lift + down)
-        }
-        assertTrue("reps ${p.reps.size}", p.reps.size >= 18)
-        assertTrue("last height at ${p.heights.last().first}", p.heights.last().first < (end + 2.0) * 1000)
-        assertTrue(!p.set.height.following)
-    }
-
+class UprightTests {
     @Test
     fun uprightByGravityMatchesTheCameraWhenTheScreenTurnsToo() {
         // Back camera, sensor at 90°: portrait (screen 0) → 90; the screen turned with the phone → the same answers.
@@ -157,7 +106,7 @@ class LiveRepTests {
     @Test
     fun eachRepsLiftAndLoweringAddUpToTheRep() {
         // 1 s up, 0.5 s at the top, 1.5 s down, 0.6 s at the bottom.
-        val p = play(2.0 + 10 * 3.6 + 2.0) { t, s -> s.frame(lifts(t, 10, 3.0, 1.0, 1.5, 0.5, 0.6)) }
+        val p = play(2.0 + 10 * 3.6 + 2.0) { t -> lifts(t, 10, 30.0, 1.0, 1.5, 0.5, 0.6) }
         assertEquals(10, p.reps.size)
         for (r in p.reps.values) {
             assertTrue("rep ${r.n} final", r.final)
@@ -181,7 +130,7 @@ class LiveRepTests {
     @Test
     fun aSetThatSlowsDownShowsIt() {
         // 14 reps, each lift 6 % slower than the one before (the last ~1.8× as long as the first), the range the same.
-        val p = play(2.0 + 14 * 4.5 + 2.0) { t, s -> s.frame(lifts(t, 14, 3.0, 0.8, 1.0, 0.2, 0.6, speed = { k -> 1.0 / (1 + 0.06 * k) })) }
+        val p = play(2.0 + 14 * 4.5 + 2.0) { t -> lifts(t, 14, 30.0, 0.8, 1.0, 0.2, 0.6, speed = { k -> 1.0 / (1 + 0.06 * k) }) }
         assertTrue("reps ${p.reps.size}", p.reps.size >= 13)
         val speeds = p.reps.values.sortedBy { it.n }.map { it.speed!! }
         assertTrue("speeds $speeds", speeds.last() < 0.7 * speeds.take(3).average())
@@ -194,7 +143,7 @@ class LiveRepTests {
     @Test
     fun aLiftThatStallsIsNewsBeforeTheRepEnds() {
         // 8 good reps, then a lift that sticks part way up for 2 s and goes back down.
-        val p = play(2.0 + 9 * 3.0 + 4.0) { t, s -> s.frame(lifts(t, 9, 3.0, 0.8, 1.0, 0.2, 0.6, stallAt = 8)) }
+        val p = play(2.0 + 9 * 3.0 + 4.0) { t -> lifts(t, 9, 30.0, 0.8, 1.0, 0.2, 0.6, stallAt = 8) }
         assertTrue("reps ${p.reps.size}", p.reps.size >= 8)
         val goodEnd = p.reps.getValue(8).ms
         val stall = p.tired.firstOrNull { it.zone == Zone.Failing }
@@ -207,9 +156,9 @@ class LiveRepTests {
 
     @Test
     fun theHandsPalmIsARulerOnlyWhenSteady() {
-        val steady = LiveSet(Upright(90), 0.75)
+        val steady = LiveSet(0.75)
         repeat(30) { steady.hands(listOf(SeenHand(hand(0.1)))) }
-        val jumpy = LiveSet(Upright(90), 0.75)
+        val jumpy = LiveSet(0.75)
         repeat(30) { i -> jumpy.hands(listOf(SeenHand(hand(if (i % 2 == 0) 0.05 else 0.12)))) }
         // Without a reference neither has anything to send; with one, only the steady hand gives centimetres.
         assertEquals(0, steady.hands(emptyList()).size)
@@ -288,102 +237,5 @@ class TvHandoverTests {
         assertEquals(listOf(0x04), CamCodec.encode(CamCommand.End).map { it.toInt() })
         assertEquals(CamCommand.Wake(false, "Curl"), CamCodec.decodeCommand(CamCodec.encode(CamCommand.Wake(false, "Curl"))))
         assertEquals(2, CamLink.PROTOCOL)
-    }
-}
-
-/**
- * The lab's clips (real footage of weights on straps, and made-up sets) through [RepSession]'s live measurements.
- * Set GRIPPY_WEIGHTLAB to the lab's fixtures folder to run it; without it this does nothing. GRIPPY_LIVE_OUT: a
- * folder to write each clip's heights, reps and fatigue to (for plotting against the lab's truth).
- */
-class LiveReferenceTests {
-    @Test
-    fun theLabClipsGiveSensibleNumbers() {
-        val dir = System.getenv("GRIPPY_WEIGHTLAB")?.let { java.io.File(it) }?.takeIf { it.isDirectory } ?: return
-        val outDir = System.getenv("GRIPPY_LIVE_OUT")?.let { java.io.File(it).apply { mkdirs() } }
-        val problems = ArrayList<String>()
-        val table = StringBuilder()
-        for (bin in dir.listFiles { f -> f.name.endsWith(".bin") }!!.sortedBy { it.name }) {
-            val name = bin.name.removeSuffix(".bin")
-            val input = java.io.DataInputStream(bin.inputStream().buffered(1 shl 16))
-            val verticalIsX = input.readUnsignedByte() != 0
-            val frames = input.readInt()
-            // The lab's buffers: landscape clips are upright as they are, portrait ones turned like a back camera's at 90°.
-            val session = RepSession(0.75f)
-            val flow = ByteArray(WeightTuning.FLOW_DIM)
-            val grid = ByteArray(RepTuning.GRID_DIM)
-            val outs = ArrayList<LiveOut>()
-            for (i in 0 until frames) {
-                val t = input.readDouble()
-                input.readFully(flow); input.readFully(grid)
-                if (i == 0) session.begin(t, verticalIsX, if (verticalIsX) 90 else 0)
-                outs += session.picture(t, grid.copyOf(), flow.copyOf()).live
-            }
-            input.close()
-            val counted = session.end()
-            val (lastOuts, live) = session.liveEnd!!
-            outs += lastOuts
-            val heights = outs.filterIsInstance<LiveOut.Samples>().flatMap { s -> s.ms.indices.map { s.ms[it] to s.y[it] } }
-            val reps = live.reps
-            if (heights.any { it.second.isNaN() || it.second < -0.2 || it.second > 1.2 }) problems += "$name: height out of the picture"
-            if (heights.zipWithNext().any { (a, b) -> b.first <= a.first }) problems += "$name: heights out of order"
-            for (r in reps) {
-                val up = r.up ?: continue
-                val down = r.down!!
-                if (up <= 0 || down <= 0) problems += "$name rep ${r.n}: up $up down $down"
-                if (up + down > r.dur + 40) problems += "$name rep ${r.n}: up $up + down $down > dur ${r.dur}"
-                if (r.dur > 15_000) problems += "$name rep ${r.n}: dur ${r.dur}"
-                val rom = r.rom
-                if (rom != null && (rom <= 0 || rom > 4)) problems += "$name rep ${r.n}: rom $rom"
-            }
-            if (reps.size != counted.reps.size) problems += "$name: ${reps.size} measured reps vs ${counted.reps.size} counted"
-            val speeds = reps.mapNotNull { it.speed }
-            val roms = reps.mapNotNull { it.rom }
-            table.append(String.format(java.util.Locale.US, "%-18s reps %2d  heights %5d (%3.0f%% of frames)  speed 1-3 %.2f last3 %.2f  rom last3 %.2f  %s · %s%n",
-                name, reps.size, heights.size, 100.0 * heights.size / frames,
-                if (speeds.isEmpty()) Double.NaN else speeds.take(3).average(), if (speeds.isEmpty()) Double.NaN else speeds.takeLast(3).average(),
-                if (roms.isEmpty()) Double.NaN else roms.takeLast(3).average(),
-                live.verdict, outs.filterIsInstance<LiveOut.Tired>().lastOrNull()?.state?.note ?: "-"))
-            outDir?.let { d ->
-                java.io.File(d, "$name.heights.csv").writeText(heights.joinToString("\n") { "${it.first},${it.second}" })
-                java.io.File(d, "$name.reps.csv").writeText(reps.joinToString("\n") { "${it.n},${it.ms},${it.dur},${it.up},${it.down},${it.rom},${it.speed}" })
-                java.io.File(d, "$name.fatigue.csv").writeText(outs.filterIsInstance<LiveOut.Tired>().joinToString("\n") {
-                    "${it.state.ms},${it.state.level},${it.state.zone.key},${it.state.repsLeft},${it.state.slow},${it.state.romLoss},${it.state.note}"
-                })
-            }
-        }
-        println("Live measurements on the lab clips:\n$table")
-        cost(dir)
-        assertTrue(problems.take(30).joinToString("\n"), problems.isEmpty())
-    }
-
-    /** What the live measurements add to the counting thread: the clips replayed without and with them (this PC's JVM). */
-    private fun cost(dir: java.io.File) {
-        val clips = dir.listFiles { f -> f.name.endsWith(".bin") }!!.sortedBy { it.name }
-        fun replay(live: Boolean): Pair<Long, Int> {
-            var nanos = 0L; var frames = 0
-            for (bin in clips) {
-                val input = java.io.DataInputStream(bin.inputStream().buffered(1 shl 16))
-                val vx = input.readUnsignedByte() != 0
-                val n = input.readInt()
-                val session = RepSession(0.75f)
-                val flow = ByteArray(WeightTuning.FLOW_DIM); val grid = ByteArray(RepTuning.GRID_DIM)
-                for (i in 0 until n) {
-                    val t = input.readDouble(); input.readFully(flow); input.readFully(grid)
-                    val g = grid.copyOf(); val f = flow.copyOf()
-                    val start = System.nanoTime()
-                    if (i == 0) session.begin(t, vx, if (live) (if (vx) 90 else 0) else null)
-                    session.picture(t, g, f)
-                    nanos += System.nanoTime() - start; frames++
-                }
-                input.close()
-            }
-            return nanos to frames
-        }
-        replay(true); replay(false)   // warm up
-        val (off, frames) = replay(false)
-        val (on, _) = replay(true)
-        println(String.format(java.util.Locale.US, "Per frame on this JVM: counting %.3f ms, counting + live measurements %.3f ms (%d frames)",
-            off / 1e6 / frames, on / 1e6 / frames, frames))
     }
 }

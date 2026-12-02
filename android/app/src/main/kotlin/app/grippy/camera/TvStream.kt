@@ -14,12 +14,16 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Ties the camera screen to the person's Fitboard: the set's phases and measurements ([LiveSession]) go over one
- * WebSocket ([FitboardLive]), and while a TV watches, ~14 pictures a second ([LivePicture]) cut around the arm and
- * the weight ([LiveCrop]). Runs only with a TV link from the main phone and the switch on (Settings → Camera
- * phone). Safe from the main thread and the analysis thread; nothing here waits on the network.
+ * Ties the camera screen to the person's Fitboard: the set's phases, the count and the measurements
+ * ([LiveSession]) go over the main WebSocket and the pictures ([LivePicture]) over their own ([FitboardLive]).
+ * In `ready` and `countdown` a picture is the camera's whole view (for aiming); while counting it is cut around the
+ * arm and the weight ([LiveCrop]). Runs only with a TV link from the main phone and the switch on (Settings →
+ * Camera phone). Safe from the main thread and the analysis thread; nothing here waits on the network.
+ *
+ * [onLine]: one short line for the camera phone's screen saying whether the TV is being reached ("" when there is
+ * no TV link at all). From any thread.
  */
-class TvStream(context: Context) {
+class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
     private val app = context.applicationContext
     @Volatile private var publisher: FitboardLive? = null
     private var link: Pair<String, String>? = null
@@ -27,15 +31,22 @@ class TvStream(context: Context) {
         override fun text(json: String, droppable: Boolean) { publisher?.text(json, droppable) }
     }) { SystemClock.elapsedRealtime() }
     private val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "grippy-tv-tick").apply { isDaemon = true } }
-    private val picture = LivePicture { jpeg -> publisher?.picture(jpeg) }
+    private val picture = LivePicture { jpeg -> publisher?.picture(jpeg) == true }
     @Volatile private var crop: LiveCrop? = null
     private var lastPictureAt = 0.0
+    @Volatile private var state = FitboardLive.State.Connecting
+    @Volatile private var line = ""
+    /** Pictures due while the network had not taken the last ones yet (since the last [report]). */
+    @Volatile private var held = 0
+    private var lastHeldAt = 0.0
+    private var reportedAt = SystemClock.elapsedRealtime()
 
     /** Whether the camera should look at more pixels for the TV's picture: a link is there and the switch is on. */
     val wanted: Boolean get() = CameraRole.tvLive(app) && CameraRole.tvLink(app) != null
 
     init {
-        ticker.scheduleWithFixedDelay({ runCatching { session.tick() } }, 200, 200, TimeUnit.MILLISECONDS)
+        ticker.scheduleWithFixedDelay({ runCatching { session.tick() } }, LiveSession.TICK_MS, LiveSession.TICK_MS, TimeUnit.MILLISECONDS)
+        ticker.scheduleWithFixedDelay({ runCatching { report() } }, REPORT_MS, REPORT_MS, TimeUnit.MILLISECONDS)
     }
 
     /** The camera opened (main thread). */
@@ -48,18 +59,60 @@ class TvStream(context: Context) {
     fun linkChanged() = connect()
 
     private fun connect() {
-        val now = if (CameraRole.tvLive(app)) CameraRole.tvLink(app) else null
-        if (now == link && (publisher != null || now == null)) return
+        val saved = CameraRole.tvLink(app)
+        val now = if (CameraRole.tvLive(app)) saved else null
+        if (now == link && (publisher != null || now == null)) { showLine(); return }
+        listening?.gone = true
         publisher?.close(bye = true)
         publisher = null
         link = now
-        if (now == null) return
-        publisher = runCatching {
-            FitboardLive(now.first, now.second, object : FitboardLive.Listener {
-                override fun connected() = session.reconnected()
-                override fun viewers(n: Int) { session.viewers = n }
-            })
-        }.onFailure { Log.w(TAG, "no live link", it) }.getOrNull()
+        // Another Fitboard (or none): its wish for the pictures' size is not known yet.
+        picture.size.server = null
+        state = FitboardLive.State.Connecting
+        if (now == null) { showLine(); return }
+        val l = Listening().also { listening = it }
+        val made = runCatching { FitboardLive(now.first, now.second, l) }.onFailure { Log.w(TAG, "no live link", it) }.getOrNull()
+        publisher = made
+        // A quick server can open the connection before [publisher] is set, and that first resend went nowhere.
+        if (made?.connected == true) session.reconnected()
+        showLine()
+    }
+
+    @Volatile private var listening: Listening? = null
+
+    /** One publisher's news; ignored once that publisher has been replaced (its last words come late). */
+    private inner class Listening : FitboardLive.Listener {
+        @Volatile var gone = false
+        override fun connected() { if (!gone) session.reconnected() }
+        override fun viewers(n: Int) { if (!gone) { session.viewers = n; showLine() } }
+        override fun state(state: FitboardLive.State) { if (!gone) { this@TvStream.state = state; showLine() } }
+        /** Protocol 1.2: the server says how big a picture the TV can take; from the next picture on. */
+        override fun pictureBytes(bytes: Int) {
+            if (gone) return
+            if (picture.size.server != bytes) Log.i(TAG, "the TV takes pictures of $bytes bytes")
+            picture.size.server = bytes
+        }
+        override fun note(text: String) { Log.i(TAG, text) }
+    }
+
+    /** What the screen says about the TV, in plain words. */
+    private fun showLine() {
+        val text = when {
+            CameraRole.tvLink(app) == null -> ""
+            !CameraRole.tvLive(app) -> "TV: off (Settings → Camera phone)"
+            publisher == null -> "TV: the link from the main phone does not work"
+            else -> when (state) {
+                FitboardLive.State.Live -> if (session.viewers > 0) "TV: live" else "TV: connected · no TV watching"
+                FitboardLive.State.Connecting -> "TV: connecting…"
+                FitboardLive.State.NoInternet -> "TV: no internet on this phone"
+                FitboardLive.State.Refused -> "TV: key refused · set the TV link again on the main phone"
+                FitboardLive.State.Unreachable -> "TV: can't reach your Fitboard · trying again"
+                FitboardLive.State.Closed -> ""
+            }
+        }
+        if (text == line) return
+        line = text
+        runCatching { onLine(text) }
     }
 
     fun plan(info: CamCommand.Info) =
@@ -67,10 +120,18 @@ class TvStream(context: Context) {
 
     fun counting(exercise: String) = session.counting(exercise)
 
-    fun status(tracking: Tracking, fps: Int) = session.status(tracking.name.lowercase(), fps)
+    /**
+     * How the camera stands. Protocol 1.1: only the weight is followed, so anything else is `none`. [seen]: whether
+     * the weight is in the picture right now (null: cannot tell); [hint]: one plain line when the person has to do
+     * something.
+     */
+    fun status(tracking: Tracking, fps: Int, seen: Boolean? = null, hint: String? = null) =
+        session.status(if (tracking == Tracking.Weight) "weight" else "none", fps, seen, hint)
 
-    /** Analysis thread: the set's measurements. */
-    fun live(outs: List<LiveOut>) { if (outs.isNotEmpty()) session.live(outs) }
+    /** Analysis thread: the set's measurements, and the count the phone shows after this frame (the TV's count). */
+    fun live(outs: List<LiveOut>, count: Int? = null) {
+        if (outs.isNotEmpty() || count != null) session.live(outs, count)
+    }
 
     fun ended(live: Pair<List<LiveOut>, LiveSummary>?, count: Int, durationMs: Int) {
         val (outs, summary) = live ?: (emptyList<LiveOut>() to LiveSummary(emptyList(), null, null, null, null, null, "Set done"))
@@ -87,13 +148,70 @@ class TvStream(context: Context) {
         val weight = weightBox?.let {
             LiveCrop.toUpright(rotation, 0.5 * (it[0] + it[2]) / WeightTuning.FLOW_W, 0.5 * (it[1] + it[3]) / WeightTuning.FLOW_H)
         }?.let { doubleArrayOf(it.first, it.second) }
-        val cut = c.update(t, LiveCrop.group(tiles, weightBox, rotation), weight, session.counting)
-        if (t - lastPictureAt < PICTURE_EVERY_SEC || !p.wantsPicture || !picture.free) return
-        if (picture.offer(image, t, rotation, cut, weight)) lastPictureAt = t
+        val counting = session.counting
+        val followed = c.update(t, LiveCrop.group(tiles, weightBox, rotation), weight, counting)
+        // Before the set (ready, countdown) the TV shows the whole view, so the camera can be aimed from the couch.
+        val cut = if (counting) followed else c.whole()
+        if (t - lastPictureAt < PICTURE_EVERY_SEC || p.viewers <= 0) return
+        if (!p.wantsPicture) {
+            // Counted once per picture that should have gone, not once per frame.
+            if (t - lastHeldAt >= PICTURE_EVERY_SEC) { held++; lastHeldAt = t }
+            return
+        }
+        if (!picture.free) return
+        // On the picture clock rather than at t: frames come every 33 ms, so this alternates between every 2nd and
+        // 3rd frame and averages 12 a second instead of rounding down to 10.
+        if (picture.offer(image, t, rotation, cut, weight, frameAge(image))) lastPictureAt = maxOf(lastPictureAt + PICTURE_EVERY_SEC, t - PICTURE_EVERY_SEC)
+    }
+
+    /** How long ago the camera took [image] (ns), or 0 when its clock cannot be told. */
+    private fun frameAge(image: ImageProxy): Long {
+        val ts = image.imageInfo.timestamp
+        val boot = SystemClock.elapsedRealtimeNanos() - ts
+        val mono = System.nanoTime() - ts
+        // CameraX stamps frames with one of the two clocks, depending on the phone.
+        return when {
+            boot in 0..AGE_LIMIT_NS -> boot
+            mono in 0..AGE_LIMIT_NS -> mono
+            else -> 0
+        }
+    }
+
+    /**
+     * Every few seconds while pictures go: how quick they were (camera frame → handed to the socket, and from there
+     * to the server's `got`), for the log; and the network's limit on the picture size follows it, smaller while it
+     * lags (the server's `pic` is the other limit; the smaller wins, see [PictureSize]).
+     */
+    private fun report() {
+        val p = publisher ?: return
+        val s = picture.stats()
+        val wasHeld = held.also { held = 0 }
+        val now = SystemClock.elapsedRealtime()
+        val sec = (now - reportedAt).coerceAtLeast(1) / 1000.0
+        reportedAt = now
+        if (s.sent == 0 && s.refused == 0 && wasHeld == 0) return
+        // More than a quarter of the wanted pictures held back by the network: make them smaller (than they are now,
+        // whichever limit made them); none: let the network's limit grow again.
+        val wanted = s.sent + s.refused + wasHeld
+        val size = picture.size
+        size.network = when {
+            (wasHeld + s.refused) * 4 > wanted -> minOf(size.network, size.limit) * 4 / 5
+            wasHeld + s.refused == 0 -> size.network * 5 / 4
+            else -> size.network
+        }
+        Log.i(
+            TAG,
+            "pictures %.1f/s sent (%d held back by the network, %d refused), %d KB, %d×%d q%d (limit %d, server %s, network %d), copy %.1f ms, JPEG %.1f ms, camera→socket %.0f ms (max %.0f), socket→got %d ms, %s".format(
+                s.sent / sec, wasHeld, s.refused, s.bytes / 1024, s.w, s.h, s.quality, s.limit, size.server ?: "-", size.network,
+                s.copyMs, s.makeMs, s.wholeMs, s.wholeMaxMs, p.gotMs,
+                if (p.pictureWay == FitboardLive.PictureWay.Separate) "own connection" else "on the main connection (Fitboard 1.0)",
+            ),
+        )
     }
 
     /** The camera is closing: "bye", and everything stops. */
     fun close() {
+        listening?.gone = true
         runCatching { session.close() }
         publisher?.close(bye = false)   // the session said bye already
         publisher = null
@@ -103,7 +221,9 @@ class TvStream(context: Context) {
 
     companion object {
         private const val TAG = "GrippyTv"
-        /** About 14 pictures a second. */
-        const val PICTURE_EVERY_SEC = 1.0 / 14
+        /** At most 12 pictures a second (fewer when the network or the phone cannot keep up). */
+        const val PICTURE_EVERY_SEC = 1.0 / 12
+        private const val REPORT_MS = 5_000L
+        private const val AGE_LIMIT_NS = 2_000_000_000L
     }
 }

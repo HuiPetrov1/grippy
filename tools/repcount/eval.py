@@ -6,7 +6,8 @@ usage:
   eval.py --expected      also (re)write expected/<clip>.json from the base variant
   eval.py --bin FILE.bin [aspect]   replay one phone trace (current v1 format) and print its reps
   eval.py --bin2 FILE.bin [aspect]  same for the v2 format (all hands; see read_phone_bin2)
-  eval.py --bin3 FILE.bin [aspect]  the current format (v3, v4 and v5): pictures, hands and (v4) the 64x48 picture for
+  eval.py --plate FILE.bin          (v6) what the phone took for the weight, where and how sure, each rep (read_plate)
+  eval.py --bin3 FILE.bin [aspect]  the older formats (v3, v4 and v5): pictures, hands and (v4) the 64x48 picture for
                                     the weight counter, as the phone counted them. Reads FILE.json next to it
                                     for which way is up. Add --old to leave the weight counter out.
 
@@ -184,6 +185,9 @@ def replay_phone_bin3(path, aspect=0.75, weight=True):
         elif kind == 3:
             o += 4          # (v5) the weight's own height as sent to the TV: float32, not needed for counting
             continue
+        elif kind in (4, 5, 6):
+            o = _skip_plate(data, o, kind)      # (v6) the plates as followed: see read_plate
+            continue
         else:
             raise ValueError(f"unknown record {kind} at byte {o - 9}")
         reported_at += [t] * len(out.new_reps)
@@ -191,7 +195,63 @@ def replay_phone_bin3(path, aspect=0.75, weight=True):
     return rc, pictures, looks, found, t
 
 
+def _skip_plate(data, o, kind):
+    """Bytes after the time of a v6 plate record."""
+    if kind == 4:
+        return o + 1 + 4 + 16 + 4 + 4 + 1 + 1 + 4
+    if kind == 5:
+        return o + 1 + data[o] * 28
+    return o + 4 + 16 + 12
+
+
+def read_plate(path):
+    """Phone trace v6 (SetTrace.kt): the plates as the phone followed them. Returns dict of per-frame arrays
+    (t, seen, sure, box (n x 4, fractions), height, shake, anchors, following, cost), the searches (t, candidates
+    [(box, score, dark, fill)]) and the reps (t, n, start, top, rise, low, peak)."""
+    data = open(path, "rb").read()
+    frames = []; searches = []; reps = []
+    o = 0
+    while o < len(data):
+        kind = data[o]; t = struct.unpack_from(">d", data, o + 1)[0]; o += 9
+        if kind == 0:
+            o += 768
+        elif kind == 1:
+            o += 1 + 168 * data[o]
+        elif kind == 2:
+            o += 64 * 48
+        elif kind == 3:
+            o += 4
+        elif kind == 4:
+            seen = data[o]; sure, x0, y0, x1, y1, h, shake = struct.unpack_from(">7f", data, o + 1)
+            anchors, following = data[o + 29], data[o + 30]; cost = struct.unpack_from(">i", data, o + 31)[0]
+            frames.append((t, seen, sure, x0, y0, x1, y1, h, shake, anchors, following, cost)); o += 35
+        elif kind == 5:
+            n = data[o]; o += 1
+            cands = [struct.unpack_from(">7f", data, o + 28 * k) for k in range(n)]; o += 28 * n
+            searches.append((t, cands))
+        elif kind == 6:
+            n = struct.unpack_from(">i", data, o)[0]; start, top = struct.unpack_from(">2d", data, o + 4)
+            rise, low, peak = struct.unpack_from(">3f", data, o + 20); o += 32
+            reps.append(dict(t=t, n=n, start=start, top=top, rise=rise, low=low, peak=peak))
+        else:
+            raise ValueError(f"unknown record {kind} at byte {o - 9}")
+    f = np.array(frames, dtype=np.float64).reshape(-1, 12)
+    return dict(t=f[:, 0], seen=f[:, 1], sure=f[:, 2], box=f[:, 3:7], height=f[:, 7], shake=f[:, 8], anchors=f[:, 9],
+                following=f[:, 10], cost=f[:, 11], searches=searches, reps=reps)
+
+
 def main(args):
+    if args and args[0] == "--plate":
+        p = read_plate(args[1])
+        t = p["t"]
+        print(f"{args[1]}: {t[-1] if len(t) else 0:.1f} s, {len(t)} frames ({len(t) / max(t[-1], 1e-9) if len(t) else 0:.1f}/s), "
+              f"weight seen in {100 * p['seen'].mean() if len(t) else 0:.0f} %, match median {np.median(p['sure']) if len(t) else 0:.2f}, "
+              f"anchors median {np.median(p['anchors']) if len(t) else 0:.0f}, work median {np.median(p['cost']) if len(t) else 0:.0f} samples a frame")
+        for when, cands in p["searches"][:3] + p["searches"][-2:]:
+            print(f"  search at {when:6.2f} s: " + "; ".join(f"box {tuple(round(v, 3) for v in c[:4])} score {c[4]:.2f}" for c in cands[:4]))
+        for r in p["reps"]:
+            print(f"  rep {r['n']:3d} counted {r['t']:7.2f} s (top {r['top']:7.2f}, lift from {r['start']:7.2f})  rise {r['rise']:.1f} px")
+        return
     if args and args[0] == "--bin3":
         rest = [a for a in args[1:] if not a.startswith("--")]
         aspect = float(rest[1]) if len(rest) > 1 else 0.75

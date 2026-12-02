@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // Grippy: counting reps from the weight going up and down. Pure maths, no Android. Not part of upstream.
 //
+// No longer used by the camera (since 2 Dec 2026 the camera follows the plates only: PlateTracker.kt; it never
+// falls back to the hand or to movement in general). Kept as the port of the lab's reference counter, for replaying
+// older traces and for its tests; RepMark and the grid sizes here are still used.
+//
 // A line-for-line port of FlowField / Zig / WeightCounter in the reference counter (repcounter.py, run 5).
 // On the user's real sets no hand was ever found (a strap over the knuckles, the phone a few steps away),
 // so everything hung on the whole-picture counter: it follows any change of brightness, has no idea where
