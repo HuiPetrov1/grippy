@@ -575,7 +575,13 @@ private fun WakingUp(seconds: Int, run: RepRun, data: MeasureSnapshot) {
 @Composable
 private fun TrackingPill(tracking: Tracking, counting: Boolean) {
     val c = measureColors()
+    val context = LocalContext.current
+    val camera = remember { CamClient.get(context) }
+    // The camera phone only offers an update when Grippy is opened on it like any app, which nobody does on a
+    // phone that is woken as a camera: so this phone says it.
+    val olderCamera = camera.status?.protocol?.let { it < app.grippy.camera.CamLink.PROTOCOL } == true
     val (text, color) = when {
+        olderCamera -> "The camera phone has an older Grippy: open Grippy on it and accept the update" to RepAmber
         tracking == Tracking.Weight -> "Following the weight" to RepGreen
         tracking == Tracking.Hand -> "Hand found" to RepGreen
         tracking == Tracking.Motion && counting -> "No weight seen: following any movement" to RepAmber

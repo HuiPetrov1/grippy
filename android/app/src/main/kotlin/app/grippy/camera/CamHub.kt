@@ -59,7 +59,11 @@ object CameraRole {
 
     fun setFrontCamera(context: Context, on: Boolean) = prefs(context).edit().putBoolean(FRONT, on).apply()
 
-    /** Keeps what the camera measured for each set (numbers only, no pictures) so the counting can be tuned. */
+    /**
+     * Keeps what the camera measured for each set so the counting can be tuned: the numbers on this phone
+     * ([SetTrace]), and those numbers with a few full-size pictures of each set sent to the person's own Fitboard
+     * ([Stills], [TraceUpload]). Off: nothing is kept or sent.
+     */
     fun keepTraces(context: Context): Boolean = prefs(context).getBoolean(KEEP_CLIPS, true)
 
     fun setKeepTraces(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEEP_CLIPS, on).apply()

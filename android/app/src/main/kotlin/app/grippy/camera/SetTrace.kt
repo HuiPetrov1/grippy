@@ -40,6 +40,23 @@ import java.util.Locale
  *   float32, fractions) and its score, darkness and fill (3 × float32).
  *   Kind 6, a rep the moment it was counted: seconds (float64), its number (int32), when its lift began and when
  *   it was at the top (2 × float64, seconds into the set), its rise, the low and the peak (3 × float32, pixels).
+ *   Version 7 (enough to tell what went wrong in a set without its pictures) adds, and no longer writes kind 5:
+ *   kind 7, every frame after kind 4, what is taken for the weight and why, and the camera's own movement: seconds
+ *   (float64); state (1 byte: 0 nothing taken, 1 taken for its look (not moved yet), 2 taken for moving like a
+ *   weight (proven by reps), 3 the camera itself is moving: everything void); the chosen one's score (float32, NaN),
+ *   its reps since found and since the set began (2 bytes, at most 255); the share of the view that changed since
+ *   the last frame (float32) and whether it shifted as a whole (1 byte); the anchors' shift up/down (float32, pixels)
+ *   and whether they agree (1 byte); the rise a rep needs and the height's noise (2 × float32, pixels, NaN); the
+ *   hand's top (float32, fraction of the height, NaN); the box the TV's cut frames (4 × float32, fractions, NaN).
+ *   Kind 8, every search for plates: seconds (float64); the candidates (1 byte, at most 16), each: box (4 × float32,
+ *   fractions), score, darkness, fill, lowness, size, darkness level (6 × float32), flags (1 byte: 1 a piece of
+ *   something taller, 2 cut off at a side, 4 followed now, 8 taken for the weight); then the blobs not kept (2 bytes,
+ *   at most 200), each: box (4 × float32, fractions), darkness level (float32), why (1 byte: 1 too small, 2 too big,
+ *   3 hollow, 4 too tall, 5 too wide, 6 above the lower two thirds, 7 not dark enough, 8 another candidate in its
+ *   place scored better).
+ *   Kind 9, when the camera moved and everything found was void, or the view is still again: seconds (float64), why
+ *   (1 byte: 0 still again, 1 the view changed, 2 the view shifted, 3 the still anchors moved, 4 something else),
+ *   the share of the view that changed (float32).
  * - `<stamp>.json`: the exercise, the hand, what was counted, and (version 5) the live measurements: each rep's
  *   lift, lowering, range and speed, the reference, and how close to failure the set came.
  */
@@ -84,8 +101,14 @@ class SetTrace private constructor(private val bin: File, private val meta: File
         }
     }
 
-    /** The plates as the tracker saw them in this frame ([t]: seconds into the set; [w], [h]: the upright picture). */
-    fun plate(t: Double, seen: Boolean, tracker: PlateTracker, view: PlateView?, w: Int, h: Int) {
+    private var voids = 0
+    private var disturbed = false
+
+    /**
+     * The plates as the tracker saw them in this frame ([t]: seconds into the set; [w], [h]: the upright picture;
+     * [hand]: the hand's top, upright pixels; [framed]: the box the TV's cut frames, upright pixels).
+     */
+    fun plate(t: Double, seen: Boolean, tracker: PlateTracker, view: PlateView?, w: Int, h: Int, hand: Double? = null, framed: DoubleArray? = null) {
         val stream = out ?: return
         if (frames >= MAX_FRAMES) return
         runCatching {
@@ -104,15 +127,73 @@ class SetTrace private constructor(private val bin: File, private val meta: File
             stream.writeByte(tracker.following)
             stream.writeInt(tracker.lastCost.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             frames++
+            if (tracker.voids != voids || tracker.disturbed != disturbed) {
+                // The camera moved (everything void), or the view is still again.
+                val reason = tracker.why
+                stream.writeByte(9)
+                stream.writeDouble(t)
+                stream.writeByte(
+                    when {
+                        !tracker.disturbed -> 0
+                        reason.startsWith("view changed") -> 1
+                        reason == "view shifted" -> 2
+                        reason == "anchors moved" -> 3
+                        else -> 4
+                    },
+                )
+                stream.writeFloat(tracker.view.share.toFloat())
+                voids = tracker.voids; disturbed = tracker.disturbed
+            }
+            val c = tracker.chosen
+            stream.writeByte(7)
+            stream.writeDouble(t)
+            stream.writeByte(
+                when {
+                    tracker.disturbed -> 3
+                    c == null -> 0
+                    c.practice.reps.size >= PlateTuning.PROVEN_REPS || c.counter.reps.size >= PlateTuning.PROVEN_REPS -> 2
+                    else -> 1
+                },
+            )
+            stream.writeFloat(c?.score?.toFloat() ?: Float.NaN)
+            stream.writeByte(c?.practice?.reps?.size?.coerceAtMost(255) ?: 0)
+            stream.writeByte(c?.counter?.reps?.size?.coerceAtMost(255) ?: 0)
+            stream.writeFloat(tracker.view.share.toFloat())
+            stream.writeByte(if (tracker.view.shifted) 1 else 0)
+            stream.writeFloat(tracker.steady.dy.toFloat())
+            stream.writeByte(if (tracker.steady.valid) 1 else 0)
+            stream.writeFloat(c?.counter?.need()?.toFloat() ?: Float.NaN)
+            stream.writeFloat(c?.counter?.noise()?.toFloat() ?: Float.NaN)
+            stream.writeFloat(hand?.let { (it / h).toFloat() } ?: Float.NaN)
+            stream.writeFloat(framed?.let { (it[0] / w).toFloat() } ?: Float.NaN)
+            stream.writeFloat(framed?.let { (it[1] / h).toFloat() } ?: Float.NaN)
+            stream.writeFloat(framed?.let { (it[2] / w).toFloat() } ?: Float.NaN)
+            stream.writeFloat(framed?.let { (it[3] / h).toFloat() } ?: Float.NaN)
             if (tracker.searched) {
                 val found = tracker.lastFound.take(16)
-                stream.writeByte(5)
+                val followed = tracker.followed
+                stream.writeByte(8)
                 stream.writeDouble(t)
                 stream.writeByte(found.size)
-                for (c in found) {
-                    stream.writeFloat((c.x0 / w).toFloat()); stream.writeFloat((c.y0 / h).toFloat())
-                    stream.writeFloat((c.x1 / w).toFloat()); stream.writeFloat((c.y1 / h).toFloat())
-                    stream.writeFloat(c.score.toFloat()); stream.writeFloat(c.dark.toFloat()); stream.writeFloat(c.fill.toFloat())
+                for (k in found) {
+                    stream.writeFloat((k.x0 / w).toFloat()); stream.writeFloat((k.y0 / h).toFloat())
+                    stream.writeFloat((k.x1 / w).toFloat()); stream.writeFloat((k.y1 / h).toFloat())
+                    stream.writeFloat(k.score.toFloat()); stream.writeFloat(k.dark.toFloat()); stream.writeFloat(k.fill.toFloat())
+                    stream.writeFloat(k.low.toFloat()); stream.writeFloat(k.size.toFloat()); stream.writeFloat(k.level.toFloat())
+                    val box = doubleArrayOf(k.x0, k.y0, k.x1, k.y1)
+                    val tr = followed.firstOrNull { it.box.contentEquals(box) }
+                    stream.writeByte(
+                        (if (k.part) 1 else 0) or (if (k.side) 2 else 0) or (if (tr != null) 4 else 0) or
+                            (if (tr != null && tr === c) 8 else 0),
+                    )
+                }
+                val rejected = tracker.lastRejected.take(200)
+                stream.writeShort(rejected.size)
+                for (r in rejected) {
+                    stream.writeFloat((r.x0 / w).toFloat()); stream.writeFloat((r.y0 / h).toFloat())
+                    stream.writeFloat((r.x1 / w).toFloat()); stream.writeFloat((r.y1 / h).toFloat())
+                    stream.writeFloat(r.level.toFloat())
+                    stream.writeByte(REASONS.indexOf(r.why) + 1)
                 }
             }
         }
@@ -171,6 +252,8 @@ class SetTrace private constructor(private val bin: File, private val meta: File
     }
 
     companion object {
+        /** The finder's reasons ([PlateReject.why]) as kind 8 writes them, from 1. */
+        private val REASONS = listOf("small", "big", "hollow", "tall", "wide", "high", "bright", "same")
         private const val KEEP = 24
         /** Ten minutes at 30 frames a second. */
         private const val MAX_FRAMES = 18_000
@@ -182,7 +265,7 @@ class SetTrace private constructor(private val bin: File, private val meta: File
             val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "traces").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val name = exercise.replace("\\", " ").replace("\"", "'")
-            val head = "\"version\":6,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
+            val head = "\"version\":7,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
                 "\"grid\":[${RepFeatures.GRID_W},${RepFeatures.GRID_H}],\"flow\":[${WeightTuning.FLOW_W},${WeightTuning.FLOW_H}]," +
                 "\"verticalIsX\":$verticalIsX,\"gravity\":$gravity,\"rotation\":$rotation"
             SetTrace(File(dir, "$stamp.bin"), File(dir, "$stamp.json"), head)

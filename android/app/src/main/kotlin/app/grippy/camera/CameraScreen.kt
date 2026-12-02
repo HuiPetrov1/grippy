@@ -147,6 +147,15 @@ fun CameraScreen(
                 style = textStyle(13.5.sp, FontWeight.Medium, Soft),
                 modifier = Modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 6.dp),
             )
+            val update by app.grippy.update.UpdateManager.state.collectAsState()
+            if (update is app.grippy.update.UpdateState.Available) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Update ready: open Grippy on this phone to install it",
+                    style = textStyle(13.5.sp, FontWeight.Medium, Amber), maxLines = 1,
+                    modifier = Modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
             if (ui.tv.isNotEmpty()) {
                 // Whether the TV is being reached: a failure used to be silent.
                 Spacer(Modifier.height(6.dp))

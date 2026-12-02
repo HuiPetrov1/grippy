@@ -18,7 +18,11 @@
 //  - the lowering runs from leaving the top (the last moment within 10 % of it) to arriving at the next bottom.
 //    The counter counts a rep early on the way down, so the measured rep is sent once the weight has arrived at the
 //    bottom ([LiveRep.final]; protocol: a `rep` with a number already seen replaces the bare one).
-//  - the reference: the first 3 reps (their median range and lifting speed); `rom` and `speed` are ÷ these.
+//  - the reference: the first 3 reps (their median range and lifting speed); `rom` and `speed` are ÷ these. It is
+//    taken again (and sent again, with the reps it changes) when it is clearly off: the median range of the last 5
+//    reps more than [LiveTuning.REF_OFF] times it or less than its 1/[LiveTuning.REF_OFF] (the first real session sent
+//    a reference of 0.7 % of the picture taken from jiggles, and the real reps had `rom` 9–12), and after the camera
+//    moved ([moved]): heights are shares of the picture, so from a new place they are not comparable with the old.
 //  - centimetres: only when the hand model saw the hand often and at a steady size; the palm (wrist to the middle
 //    knuckle, landmarks 0 and 9) is taken as [LiveTuning.PALM_CM] (adults vary by about ±10 %, so the number is
 //    rounded to half centimetres). Without that: null, never a guess.
@@ -33,6 +37,9 @@ import kotlin.math.roundToInt
 object LiveTuning {
     /** Reps the reference is taken from. */
     const val REF_REPS = 3
+    /** The reference is taken again when the last [REF_CHECK] reps' median range is more than this many times it (or less than 1/this). */
+    const val REF_OFF = 2.0
+    const val REF_CHECK = 5
     /** Wrist (landmark 0) to the middle finger's knuckle (landmark 9), centimetres, for an adult hand. */
     const val PALM_CM = 10.0
     /** Hand sightings needed before the palm is trusted as a ruler… */
@@ -90,9 +97,14 @@ class LiveSet(/** Upright picture width ÷ height. */ private val aspect: Double
         val speed: Double get() = (1 - LiveTuning.LIFT_FROM - LiveTuning.TOP_BAND) * range / upSec
         var bottomArrive: Double? = null
         var stalled = false
+        /** The reference it was sent against (range, speed), 0 before there was one. */
+        var refRange = 0.0
+        var refSpeed = 0.0
     }
 
-    val fatigue = FatigueModel()
+    /** How close to failure: measured against the current reference (a new one when the reference is taken again). */
+    var fatigue = FatigueModel()
+        private set
     private val ts = ArrayList<Double>()
     private val ys = ArrayList<Double>()
     private val measured = ArrayList<Measured>()
@@ -105,6 +117,10 @@ class LiveSet(/** Upright picture width ÷ height. */ private val aspect: Double
     private var sentCm: Double? = null
     private val palms = ArrayList<Double>()
     private var lastBottomArrive: Double? = null
+    /** Where in [measured] the camera's current place began (reps before it were measured from elsewhere). */
+    private var stretchFrom = 0
+    /** The reference is to be taken again from this place's first reps. */
+    private var retake = false
     // The lift in progress (after the reference is known): where it started, and whether it got stuck.
     private var liftFrom: Double? = null
     private var liftLow = Double.POSITIVE_INFINITY
@@ -186,27 +202,61 @@ class LiveSet(/** Upright picture width ÷ height. */ private val aspect: Double
         m.stalled = stuck
         measured.add(m)
         liftFrom = null; stuck = false; stillFor = 0.0; liftLow = Double.POSITIVE_INFINITY
-        if (ref == null && measured.size >= LiveTuning.REF_REPS) {
-            val first = measured.take(LiveTuning.REF_REPS)
-            refRange = median(first.map { it.range })
-            refSpeed = median(first.map { it.speed })
-            refUp = median(first.map { it.upSec })
-            val lo = median(first.map { it.bottom })
-            ref = LiveRef(round3(lo), round3(lo + refRange), cm().also { sentCm = it })
-            fatigue.reference(median(first.map { it.pause }))
-            out += LiveOut.Ref(ref!!)
-            // The finished reps before it get their rom and speed now.
-            for (k in measured.dropLast(1)) if (k.bottomArrive != null) out += sendRep(k)
+        val here = measured.subList(stretchFrom, measured.size)
+        if ((ref == null || retake) && here.size >= LiveTuning.REF_REPS) {
+            out += reference(here.take(LiveTuning.REF_REPS), here)
+        } else if (ref != null && !retake && here.size >= LiveTuning.REF_CHECK) {
+            val usual = median(here.takeLast(LiveTuning.REF_CHECK).map { it.range })
+            if (usual > LiveTuning.REF_OFF * refRange || usual * LiveTuning.REF_OFF < refRange) {
+                out += reference(here.takeLast(LiveTuning.REF_REPS), here)
+            }
         }
         out += settle(end)
         return out
     }
 
+    /**
+     * The reference from [from] (the first reps, or the last ones when it was clearly off), sent; the finished reps of
+     * [resend] (this camera place's) get their rom and speed against it now. A new reference starts a new fatigue model.
+     */
+    private fun reference(from: List<Measured>, resend: List<Measured>): List<LiveOut> {
+        val out = ArrayList<LiveOut>()
+        val again = ref != null
+        refRange = median(from.map { it.range })
+        refSpeed = median(from.map { it.speed })
+        refUp = median(from.map { it.upSec })
+        val lo = median(from.map { it.bottom })
+        ref = LiveRef(round3(lo), round3(lo + refRange), cm().also { sentCm = it })
+        retake = false
+        if (again) fatigue = FatigueModel()
+        fatigue.reference(median(from.map { it.pause }))
+        out += LiveOut.Ref(ref!!)
+        for (k in resend.toList()) if (k.bottomArrive != null) out += sendRep(k)
+        return out
+    }
+
+    /**
+     * The camera itself moved (it was picked up and put down elsewhere): heights from here are not comparable with the
+     * ones before. The rep waiting for its bottom is finished with what there is, and the reference is taken again
+     * from the next reps (until then they go out without `rom` and `speed`, as at a set's start).
+     */
+    fun moved(): List<LiveOut> {
+        val out = ArrayList<LiveOut>()
+        measured.lastOrNull()?.let { if (it.bottomArrive == null) out += finish(it, it.counted) }
+        ts.clear(); ys.clear()
+        stretchFrom = measured.size
+        if (ref != null) retake = true
+        liftFrom = null; stuck = false; stillFor = 0.0; liftLow = Double.POSITIVE_INFINITY
+        lastBottomArrive = null
+        return out
+    }
+
     private fun sendRep(m: Measured): List<LiveOut> {
+        if (ref != null && !retake) { m.refRange = refRange; m.refSpeed = refSpeed }
         val rep = toRep(m)
         val out = ArrayList<LiveOut>()
         out += LiveOut.Rep(rep)
-        if (ref != null) out += LiveOut.Tired(fatigue.rep(RepFacts(m.n, rep.ms, rep.up ?: 0, rep.speed, rep.rom, m.pause, m.stalled)))
+        if (ref != null && !retake) out += LiveOut.Tired(fatigue.rep(RepFacts(m.n, rep.ms, rep.up ?: 0, rep.speed, rep.rom, m.pause, m.stalled)))
         return out
     }
 
@@ -215,11 +265,10 @@ class LiveSet(/** Upright picture width ÷ height. */ private val aspect: Double
         val downSec = if (arrive != null) arrive - m.topLeave else estimateDown(m)
         val end = arrive ?: m.counted
         val durSec = if (arrive != null) arrive - m.liftStart else (m.topLeave - m.liftStart) + downSec
-        val r = ref
         return LiveRep(
             m.n, ms(end), ms(durSec), ms(m.upSec), ms(downSec),
-            if (r != null && refRange > 0) round2(m.range / refRange) else null,
-            if (r != null && refSpeed > 0) round2(m.speed / refSpeed) else null,
+            if (m.refRange > 0) round2(m.range / m.refRange) else null,
+            if (m.refSpeed > 0) round2(m.speed / m.refSpeed) else null,
             arrive != null,
         )
     }
@@ -286,7 +335,7 @@ class LiveSet(/** Upright picture width ÷ height. */ private val aspect: Double
 
     /** In a lift, after the reference: stalls and grinds are news at once, a lift that falls back is a missed rep. */
     private fun watchLift(t: Double): List<LiveOut> {
-        if (ref == null || ts.size < 3) return emptyList()
+        if (ref == null || retake || ts.size < 3) return emptyList()
         val last = measured.lastOrNull() ?: return emptyList()
         val y = ys.last()
         val from = liftFrom

@@ -3,20 +3,31 @@
 // no Android, so whole sets replay in tests. Not part of upstream.
 //
 // Why this replaced the tile method (WeightCounter, WeightHeight). In the first real set (2 Dec 2026) small black
-// plates stood on a light floor at the very bottom of the picture, partly cut off, a strap going up from them to
-// the hand; each rep lifted them about 1.5 % of the picture's height, less than one cell of the 64×48 picture the
-// tiles worked on, while the forearm, the hand and the body moved far more. The tiles followed whatever moved
+// plates were at the very bottom of the picture, partly cut off, a strap going up from them to the hand; each rep
+// moved them a few per cent of the picture's height, a cell or two of the 64×48 picture the tiles worked on, while
+// the forearm, the hand and the body moved as much or more. The tiles followed whatever moved
 // most (the hand), and when that failed the old counters followed movement in general: 47 "reps" in 25 s. Here the
 // weight is found by what it looks like and where it is, confirmed by how it moves, and followed at the camera's
 // real resolution in a small window around it; when it cannot be seen, nothing is counted.
 //
+// The first real session (2 Dec 2026, recorded from the TV: .lab/tv-recordings/2026-12-02-e-real) showed what the
+// exercise really is: the person holds the strap and the plates HANG at shin height, going up and down about 7 % of
+// the picture every 0.55–0.6 s; between sets they rest on the floor and are picked up; the phone is put down wherever
+// is handy and sometimes moved in the middle of a set. What went wrong there, and what this file does about it, is
+// noted at each rule below.
+//
 //  1. FIND, on a small copy of the picture (block means, ~120 cells across, [PlateFinder]): blobs clearly darker
 //     than their surroundings (a box a quarter of the picture wide), at three levels of darkness, thin lines (the
-//     strap) cut off first; kept when compact (they fill their box, neither a pole nor a line), the size of a plate,
-//     and low in the picture (their bottom below [PlateTuning.LOW_FROM] of its height: on the floor, or hanging
-//     low). A trouser leg is too tall (and its pieces at stricter darkness are marked down as pieces), the bed's
-//     edge too long and thin, the wall not dark. Scored by darkness × fill × lowness × size; "found" before anything
-//     moved needs [PlateTuning.SEEN_SCORE].
+//     strap, a cable) cut off first; kept when compact (they fill their box, neither a pole nor a line), the size of a
+//     plate, and in the lower part of the picture (their centre below [PlateTuning.LOW_FROM]: on the floor, or
+//     hanging anywhere in front of the camera; a seated person's head is higher). Scored by darkness × fill ×
+//     lowness × size: lowness is a mild preference ([PlateTuning.LOW_MIN] at [PlateTuning.LOW_FROM], 1 at the bottom;
+//     it used to be 0 at 0.45 of the height, so plates hanging mid-picture, as at the session's last place, never
+//     reached "found"), size goes by the blob's area (the plates are the biggest compact dark thing near the floor: on
+//     the old app's pictures worn grey plates under a lamp were less dark than a wooden block beside them, but twice
+//     its size). Pieces of something taller (a trouser leg) and blobs cut off by the picture's side are marked down;
+//     a dark band behind the plates (the gap under a bed) is not held against them. "Found" before anything moved
+//     needs [PlateTuning.SEEN_SCORE]. Every blob not kept is reported with its reason ([PlateReject], for the trace).
 //  2. FOLLOW, at full resolution ([PlateTrack]): a reference patch of the plate is taken when it is found, with room
 //     above it (the plate's top edge against the floor is what pins its height down; the bottom is often cut off
 //     by the picture's edge). Every frame the patch is looked for around where the plate should be, by normalised
@@ -24,17 +35,30 @@
 //     pixel by pixel, and the peak is refined to a fraction of a pixel with a parabola. The patch is never
 //     replaced while the set goes on, so the height cannot drift: every frame is measured against the same patch.
 //  3. CONFIRM by movement ([PlateTracker]): up to [PlateTuning.KEEP] candidates are followed at once (what has moved
-//     lately first; one that has had its chance without moving gives its place to the next) and each one's height
-//     runs through its own rep counter. The one that goes up and down like a lifted weight is the weight, if it also
-//     looks somewhat like plates ([PlateTuning.MOVE_SCORE]: a leg bobbing along is not the weight for moving);
+//     lately first; one that has had its chance without moving gives its place to the next, never one moving right
+//     now) and each one's height runs through its own rep counter. The one that goes up and down like a lifted weight
+//     is the weight, if it also looks like plates (at least [PlateTuning.MOVE_SCORE], and [PlateTuning.MOVE_LOOK] of
+//     the best-looking one followed: a leg bobbing along, a print on a swaying shirt is not the weight for moving);
 //     before anything has moved, the best-looking one is (and it is marked on the screen, so the person can see it
 //     is the right thing). The camera's own shake is measured on still patches of the room ([Steady]) and taken out.
-//  4. COUNT ([PlateCounter]) on the followed height in pixels: a rep is a rise of at least [PlateCounter.need] above
-//     the lowest point since the last rep, counted the moment the plate has come back down [PlateTuning.TURN] of
-//     the rise: at once, and only once (the next rep needs the plate to come down [PlateTuning.REARM] of the rise
-//     first, so a wobble at the top is not a second rep).
-// The numbers were set and checked on the bench in `.lab/plate/` (bench.py: made-up sets of the real scene, the
-// lab's clips); `PlateTrackerTests` replays made-up sets through this file.
+//  4. THE CAMERA ITSELF MOVING ([ViewWatch]): when most of the view changes at once, or it shifts as a whole, or the
+//     still anchors move up or down, everything found is void: nothing is followed, seen or counted until the view
+//     has been still for [PlateTuning.STILL_SEC], then the finding starts from scratch (the count so far is kept).
+//     In the session, after the phone was moved the old box stayed on clutter, "seen" flickered for minutes and
+//     reps were counted while the phone was carried about.
+//  5. COUNT ([PlateCounter]) on the followed height in pixels: a rep is a rise of at least [PlateCounter.need] above
+//     the bottom (the rise must stand out of the height's noise, be [PlateTuning.MIN_RISE_H] of the picture, and,
+//     once there are reps, a real part of the usual rise, carried over when the plates are found again), counted the
+//     moment the plate has come back down [PlateTuning.TURN] of the rise: at once, and only once (the next rep needs
+//     the plate to come down [PlateTuning.REARM] of the rise first, so a wobble at the top is not a second rep). The
+//     lift, from the last moment at the bottom to the top, takes at least [PlateTuning.MIN_LIFT_SEC] (the session
+//     counted the plates jiggling on the strap, 0.10–0.14 s, as reps; its real lifts took 0.30–0.37 s); a rise taking
+//     longer than [PlateTuning.MAX_LIFT_SEC] is a drift or the plates being picked up, and the bottom moves up to
+//     where they have been lowest lately.
+// The numbers were set and checked on the bench in `.lab/plate/` (bench.py: made-up sets of the first set's scene and
+// of the real exercise, scene_real.py; the lab's clips; replay.py: the finder on the session's own pictures);
+// `PlateTrackerTests` and `PlateRealTests` replay made-up sets through this file, `PlateBenchTests` checks it against
+// the bench frame for frame.
 
 package app.grippy.camera
 
@@ -63,8 +87,15 @@ object PlateTuning {
     const val MAX_TALL = 2.0
     /** …width ÷ height at most (wider: an edge or a line). */
     const val MAX_WIDE = 7.0
-    /** The blob's bottom is below this share of the picture's height (from the top): low, on the floor. */
+    /**
+     * The blob's centre is below this share of the picture's height (from the top). The phone stands wherever is handy;
+     * the plates may be on the floor or hanging, near or far (in the first real session's last place they hung in the
+     * middle of the picture, their centre at 0.67: the old rule, bottom below 0.45 and lowness 0…1 from there, halved
+     * them). A seated person's head, which sways like slow reps, has its centre higher.
+     */
     const val LOW_FROM = 0.45
+    /** Lowness: this at [LOW_FROM], 1 at the bottom edge (a mild preference, not a rule). */
+    const val LOW_MIN = 0.3
     /** Its mean brightness at most this share of the picture's 75th percentile: dark, not just darker. */
     const val MAX_BRIGHT = 0.62
     /** Candidates followed at once until one has shown itself to be the weight. */
@@ -79,25 +110,43 @@ object PlateTuning {
     /** What has moved lately is followed first: its score × (1 + this × its change, up to [MOVED_GREY] grey levels). */
     const val MOVED_BOOST = 2.0
     const val MOVED_GREY = 20.0
-    /** A blob this share of the picture's width across, or more, gets full marks for size (plates are bigger than handles). */
-    const val FULL_W = 0.12
     /**
-     * A blob inside a blob of the loosest darkness this many times its box, that is no plate's shape, is a piece of
-     * something else (on the first real set's frame: the black trousers broke into plate-like pieces)…
+     * A blob whose box is this share of the picture's width on average (the square root of its area) gets full marks
+     * for size; a smaller one (size ÷ this)²: the plates are the biggest compact dark thing near the floor (a block, a
+     * shoe, a gripper are smaller)…
+     */
+    const val FULL_SIZE = 0.08
+    /**
+     * …and up to this much more for being up to twice that (on the old app's pictures of the real room the worn grey
+     * plates were less dark than a wooden block beside them, but twice its size).
+     */
+    const val BIG = 0.5
+    /**
+     * A blob inside a blob of the loosest darkness this many times its box, that is no plate's shape and taller than
+     * wide, is a piece of something else (on the first real set's frame: the black trousers broke into plate-like
+     * pieces). A wide one (the dark gap under a bed) is something plates hang or lie in front of…
      */
     const val PART = 2.0
     /** …and scores this share. */
     const val PART_SCORE = 0.3
+    /** A blob cut off by the picture's left or right edge (a bag, the end of a band): its size is unknown. */
+    const val SIDE_SCORE = 0.5
     /**
-     * Looks enough like plates to say "found" before it has moved (on the first real set's frame the plates scored
-     * 0.41, a dark block 0.36, a gripper's handle 0.25). Anything that has gone up and down like a weight is found.
+     * Looks enough like plates to say "found" before it has moved (on the first real session's whole-view pictures the
+     * plates scored 0.29 in the median by the old app's view, 0.32 at the last place; what else was best, 0.2–0.25).
+     * Anything that has gone up and down like a weight is found.
      */
-    const val SEEN_SCORE = 0.3
+    const val SEEN_SCORE = 0.25
     /**
      * Looks enough like plates for its movement to make it the weight. On the lab's clips legs and sleeves bobbing
      * with the reps were taken for the weight without this; whatever moves is not the weight just for moving.
      */
     const val MOVE_SCORE = 0.1
+    /**
+     * …and at least this share of the best-looking one followed (a print on a swaying shirt moves like slow reps; it
+     * looks far less like plates than the plates, or a block on the floor).
+     */
+    const val MOVE_LOOK = 0.45
     /** Overlap (intersection ÷ union) above which two candidates are the same thing. */
     const val SAME = 0.3
 
@@ -118,6 +167,13 @@ object PlateTuning {
     const val LOST_Q = 0.45
     /** …and after this many such frames in a row it is lost. */
     const val LOST_FRAMES = 8
+    /**
+     * Pixels more searched for each frame in a row it matched badly (it moved on meanwhile: at the top of a rep the
+     * plates may pass in front of something as dark as they are, the gap under a bed).
+     */
+    const val LOST_GROW = 8.0
+    /** Matching under [SEEN_Q] this many frames in a row: let go, and the plates are looked for afresh. */
+    const val POOR_FRAMES = 30
     /** The plate's recent look is kept while the reference matches at least this well… */
     const val RECENT_Q = 0.75
     /** …and used when the reference no longer matches (the plate tips, is partly covered) if it matches this well… */
@@ -147,12 +203,32 @@ object PlateTuning {
     const val TURN = 0.3
     /** The next rep may begin once it has come down this share of the rise. */
     const val REARM = 0.6
-    /** A lift shorter than this is a jolt, not a rep. */
-    const val MIN_LIFT_SEC = 0.12
-    /** A rise that takes longer than this, or a plate held up this long: start again from where it is. */
+    /** …and this share of the picture's height (at 1280 px 3.8: clutter at the picture's edge wiggled 2–4 px into "reps"). */
+    const val MIN_RISE_H = 0.003
+    /**
+     * A lift (from the last moment at the bottom to the top) shorter than this is a jolt or the plates jiggling on the
+     * strap (first real session: jiggles 0.10–0.14 s were counted as reps; real lifts take 0.30–0.37 s)…
+     */
+    const val MIN_LIFT_SEC = 0.17
+    /**
+     * …and one longer than this is a drift or the plates being picked up, not a lift (a rep "lifted" over 8.2 s was
+     * counted): then the bottom moves up to where they were lowest in the last [LOW_WINDOW] seconds.
+     */
+    const val MAX_LIFT_SEC = 3.0
+    const val LOW_WINDOW = 1.5
+    /**
+     * The middle of a lift (from 20 % to 80 % of its rise) takes at most this, or at most [STEEP_SHARE] of the whole
+     * lift: a lift speeds up and slows down (a smooth lift's middle takes 41 % of it, the real 0.3 s lifts' 0.12 s), a
+     * steady drift up does not (60 %).
+     */
+    const val STEEP_SEC = 0.8
+    const val STEEP_SHARE = 0.5
+    /** A plate held up this long: start again from where it is. */
     const val MAX_REP_SEC = 10.0
-    /** Reps a candidate must make (before the set or in it) to be taken for the weight over a better-looking one. */
+    /** Reps a candidate must make (before the set or in it) to be taken for the weight over a better-looking one… */
     const val PROVEN_REPS = 2
+    /** …each lifted within this (real lifts take 0.3 s; a swaying body "lifts" over a second or more). */
+    const val PROOF_LIFT_SEC = 0.8
     /** Before anything moved: another candidate this much better-looking takes over. */
     const val BETTER = 1.3
 
@@ -165,7 +241,7 @@ object PlateTuning {
     const val ANCHOR_FROM = 0.3
     /** …where no cell changed by more than this many grey levels lately (the running maximum decays by [MOTION_DECAY] a frame)… */
     const val ANCHOR_STILL = 12.0
-    const val MOTION_DECAY = 0.99f
+    const val MOTION_DECAY = 0.99
     /** …with this much edge (mean squared difference of the cells above and below, per cell). */
     const val ANCHOR_EDGE = 60.0
     /** An anchor is used while it matches at least this well… */
@@ -181,6 +257,25 @@ object PlateTuning {
     const val ANCHOR_ROWS = 32
     /** …looked for this many pixels around where it should be (a phone on the floor shakes slowly). */
     const val ANCHOR_REACH = 3.0
+
+    /** The camera itself moving ([ViewWatch]): the small picture in blocks of this many cells… */
+    const val VIEW_CELLS = 2
+    /** …a block changed by more than this (grey levels, the frame's mean brightness taken out)… */
+    const val CHANGE_GREY = 12.0
+    /** …in this share of the picture or more: the view itself changed (the phone picked up, turned, knocked). */
+    const val MOVE_SHARE = 0.45
+    /** The whole view shifted by up to this many blocks… */
+    const val SHIFT_CELLS = 2
+    /** …when shifting the last picture explains this one this much better than not shifting it… */
+    const val SHIFT_GAIN = 0.6
+    /** …and the change is at least this much on average (grey levels). */
+    const val SHIFT_GREY = 3.0
+    /** The still anchors moved up or down this share of the picture's height: the phone slid or tipped. */
+    const val MOVED_H = 0.025
+    /** Still again: under this share of blocks changing, and not shifted… */
+    const val STILL_SHARE = 0.08
+    /** …for this long; then the finding starts afresh. */
+    const val STILL_SEC = 0.8
 }
 
 /** The camera frame's brightness (0…255) in the upright picture's pixels: x across, y down. */
@@ -248,6 +343,10 @@ class PlateCandidate(
     val x0: Double, val y0: Double, val x1: Double, val y1: Double, val score: Double, val dark: Double, val fill: Double,
     /** Its box in the small picture's cells (x0, y0, x1, y1, inclusive). */
     val cells: IntArray = IntArray(4),
+    /** The score's other parts: how low (0.3…1), how big (0…1.5); a piece of something taller; cut off at a side. */
+    val low: Double = 1.0, val size: Double = 1.0, val part: Boolean = false, val side: Boolean = false,
+    /** The darkness level it was found at. */
+    val level: Double = 0.0,
 ) {
     val w: Double get() = x1 - x0
     val h: Double get() = y1 - y0
@@ -270,13 +369,20 @@ private fun nested(a: DoubleArray, b: DoubleArray): Boolean {
 
 private fun PlateCandidate.box() = doubleArrayOf(x0, y0, x1, y1)
 
+/**
+ * A blob the finder did not keep, and why (for the trace): "small", "big", "hollow" (does not fill its box), "tall",
+ * "wide", "high" (above the lower two thirds), "bright" (not dark enough), "same" (another candidate in its place
+ * scored better). Box in upright pixels.
+ */
+class PlateReject(val x0: Double, val y0: Double, val x1: Double, val y1: Double, val level: Double, val why: String)
+
 /** Step 1: dark, compact, plate-sized blobs low in the small picture. */
 object PlateFinder {
     /**
      * [small]: the upright picture as block means, [w] × [h] cells, row-major; each cell is [block] pixels of the
      * full picture. Best first, at most a few.
      */
-    fun find(small: FloatArray, w: Int, h: Int, block: Double): List<PlateCandidate> {
+    fun find(small: FloatArray, w: Int, h: Int, block: Double, why: MutableList<PlateReject>? = null): List<PlateCandidate> {
         val r = max(2, (PlateTuning.BG_SHARE * w).roundToInt())
         val bg = boxMean(small, w, h, r)
         val rel = FloatArray(w * h) { ((bg[it] - small[it]) / max(bg[it], 16f)) }
@@ -312,24 +418,35 @@ object PlateFinder {
                     if (y < h - 1 && label[p + w] == 0 && set[p + w]) { label[p + w] = 1; stack[sp++] = p + w }
                 }
                 val bw = bx1 - bx0 + 1; val bh = by1 - by0 + 1
-                val good = shaped(n, bw, bh, w, h)
+                var bad = shapeWhy(n, bw, bh, w, h)
                 if (li == 0) {
                     val k = looseArea.size
                     for (i in 0 until n) loose[pix[i]] = k
-                    looseArea += bw * bh; looseShaped += good
+                    // "No plate" for its pieces only when taller than wide (a trouser leg): plates hang or lie in front
+                    // of a wide one (the dark gap under a bed).
+                    looseArea += bw * bh; looseShaped += bad == null || by1 - by0 <= bx1 - bx0
                 }
-                if (!good) continue
-                if (by1 + 1 < PlateTuning.LOW_FROM * h) continue
-                if (sum / n > PlateTuning.MAX_BRIGHT * bright) continue
+                if (bad == null && (by0 + by1 + 1) / 2.0 < PlateTuning.LOW_FROM * h) bad = "high"
+                if (bad == null && sum / n > PlateTuning.MAX_BRIGHT * bright) bad = "bright"
+                if (bad != null) {
+                    if (why != null && n >= 4) why += PlateReject(bx0 * block, by0 * block, (bx1 + 1) * block, (by1 + 1) * block, level, bad)
+                    continue
+                }
                 val fill = n.toDouble() / (bw * bh)
                 val darkness = dark / n
-                val low = (((by1 + 1).toDouble() / h - PlateTuning.LOW_FROM) / (1 - PlateTuning.LOW_FROM)).coerceIn(0.0, 1.0)
-                val size = min(1.0, bw / (PlateTuning.FULL_W * w))
-                // A piece of something bigger that is no plate's shape (a trouser leg, at a looser darkness): not a plate.
+                val low = PlateTuning.LOW_MIN + (1 - PlateTuning.LOW_MIN) *
+                    (((by1 + 1).toDouble() / h - PlateTuning.LOW_FROM) / (1 - PlateTuning.LOW_FROM)).coerceIn(0.0, 1.0)
+                val across = sqrt((bw * bh).toDouble()) / (PlateTuning.FULL_SIZE * w)
+                val size = min(1.0, across).let { it * it } * (1 + PlateTuning.BIG * (across - 1).coerceIn(0.0, 1.0))
+                // A piece of something bigger and taller that is no plate's shape (a trouser leg, at a looser darkness).
                 val k = loose[pix[0]]
                 val part = k >= 0 && !looseShaped[k] && looseArea[k] > PlateTuning.PART * bw * bh
-                val score = darkness * fill * low * size * (if (part) PlateTuning.PART_SCORE else 1.0)
-                found += PlateCandidate(bx0 * block, by0 * block, (bx1 + 1) * block, (by1 + 1) * block, score, darkness, fill, intArrayOf(bx0, by0, bx1, by1))
+                val side = bx0 == 0 || bx1 == w - 1
+                val score = darkness * fill * low * size * (if (part) PlateTuning.PART_SCORE else 1.0) * (if (side) PlateTuning.SIDE_SCORE else 1.0)
+                found += PlateCandidate(
+                    bx0 * block, by0 * block, (bx1 + 1) * block, (by1 + 1) * block, score, darkness, fill, intArrayOf(bx0, by0, bx1, by1),
+                    low, size, part, side, level,
+                )
             }
         }
         found.sortByDescending { it.score }
@@ -337,16 +454,20 @@ object PlateFinder {
         for (c in found) {
             val b = c.box()
             if (kept.all { k -> overlap(b, k.box()) < PlateTuning.SAME && !nested(b, k.box()) }) kept += c
+            else why?.add(PlateReject(c.x0, c.y0, c.x1, c.y1, c.level, "same"))
         }
         return kept
     }
 
-    /** A plate's shape and size: compact (fills its box, neither a pole nor a line) and plate-sized. */
-    private fun shaped(n: Int, bw: Int, bh: Int, w: Int, h: Int): Boolean {
-        if (n < 4 || bw < max(2.0, PlateTuning.MIN_W * w) || bh < 2) return false
-        if (bw > PlateTuning.MAX_W * w || bh > PlateTuning.MAX_H * h) return false
+    /** Why a blob is not a plate's shape and size (compact: fills its box, neither a pole nor a line; plate-sized), or null. */
+    private fun shapeWhy(n: Int, bw: Int, bh: Int, w: Int, h: Int): String? {
+        if (n < 4 || bw < max(2.0, PlateTuning.MIN_W * w) || bh < 2) return "small"
+        if (bw > PlateTuning.MAX_W * w || bh > PlateTuning.MAX_H * h) return "big"
         val fill = n.toDouble() / (bw * bh)
-        return fill >= PlateTuning.MIN_FILL && bh <= PlateTuning.MAX_TALL * bw && bw <= PlateTuning.MAX_WIDE * bh
+        if (fill < PlateTuning.MIN_FILL) return "hollow"
+        if (bh > PlateTuning.MAX_TALL * bw) return "tall"
+        if (bw > PlateTuning.MAX_WIDE * bh) return "wide"
+        return null
     }
 
     /**
@@ -389,6 +510,13 @@ object PlateFinder {
     }
 
     /** numpy's default (linear) percentile. */
+    internal fun percentile(a: DoubleArray, q: Double): Double {
+        val s = a.copyOf(); s.sort()
+        val pos = q * (s.size - 1)
+        val i = pos.toInt()
+        return if (i + 1 < s.size) s[i] + (s[i + 1] - s[i]) * (pos - i) else s[i]
+    }
+
     internal fun percentile(a: FloatArray, q: Double): Double {
         val s = a.copyOf(); s.sort()
         val pos = q * (s.size - 1)
@@ -400,8 +528,17 @@ object PlateFinder {
 /** One rep as [PlateCounter] saw it, in its own pixels-up heights. Times in its clock. */
 class PlateRep(val t: Double, val top: Double, val start: Double, val rise: Double, val low: Double, val peak: Double)
 
-/** Step 4: reps in one height series (pixels, up = more), each counted at the turn. [unit]: the plate's width, px. */
-class PlateCounter(private val unit: Double) {
+/**
+ * Step 4: reps in one height series (pixels, up = more), each counted at the turn. [unit]: the plate's width, px;
+ * [height]: the picture's height, px (a rep rises at least [PlateTuning.MIN_RISE_H] of it).
+ */
+class PlateCounter(private val unit: Double, height: Double = 0.0) {
+    private val floor = PlateTuning.MIN_RISE_H * height
+    /**
+     * The set's usual rise so far in plate widths, from reps counted before this plate was followed (after the camera
+     * moved, or the plates were found again): until it has reps of its own, a rep must be a real part of that.
+     */
+    var carried = 0.0
     private var armed = true
     private var rising = false
     private var low = Double.NaN
@@ -411,6 +548,9 @@ class PlateCounter(private val unit: Double) {
     private var prev = Double.NaN
     private var prev2 = Double.NaN
     private val d2 = ArrayList<Double>()
+    private class Seen(val t: Double, val y: Double)
+    /** The heights of the last [PlateTuning.MAX_LIFT_SEC] + 0.5 seconds. */
+    private val hist = ArrayDeque<Seen>()
     val reps = ArrayList<PlateRep>()
 
     /** How unsteady the height is from frame to frame (pixels, one standard deviation), from its second differences. */
@@ -424,12 +564,14 @@ class PlateCounter(private val unit: Double) {
 
     /** The rise that makes a rep, pixels. */
     fun need(): Double {
-        var n = maxOf(PlateTuning.MIN_RISE_W * unit, PlateTuning.MIN_RISE_PX, PlateTuning.NOISE_K * noise())
+        var n = maxOf(maxOf(PlateTuning.MIN_RISE_W * unit, PlateTuning.MIN_RISE_PX), floor, PlateTuning.NOISE_K * noise())
         if (reps.size >= 2) {
             val last = reps.subList(max(0, reps.size - 5), reps.size).map { it.rise }.sorted()
             val m = last.size
             val usual = if (m % 2 == 1) last[m / 2] else 0.5 * (last[m / 2 - 1] + last[m / 2])
             n = max(n, PlateTuning.USUAL_SHARE * usual)
+        } else if (carried > 0) {
+            n = max(n, PlateTuning.USUAL_SHARE * carried * unit)
         }
         return n
     }
@@ -440,6 +582,26 @@ class PlateCounter(private val unit: Double) {
     /** Starts again from the next height (after the plate was lost: what came before is not comparable). */
     fun rearm() {
         armed = true; rising = false; low = Double.NaN; prev = Double.NaN; prev2 = Double.NaN
+        hist.clear()
+    }
+
+    /** The lift in progress went from 20 % to 80 % of [rise] within [PlateTuning.STEEP_SEC]. */
+    private fun steep(rise: Double): Boolean {
+        var t20 = Double.NaN
+        for (p in hist) if (p.t in lowT..peakT && p.y <= low + 0.2 * rise) t20 = p.t
+        if (t20.isNaN()) return true
+        for (p in hist) if (p.t in t20..peakT && p.y >= low + 0.8 * rise) return p.t - t20 <= PlateTuning.STEEP_SEC || p.t - t20 <= PlateTuning.STEEP_SHARE * (peakT - lowT)
+        return true
+    }
+
+    /** Moving right now: in a lift, or up and down by a rep's rise within the last [PlateTuning.LOW_WINDOW]. */
+    fun stirring(): Boolean {
+        if (rising) return true
+        if (hist.size < 2) return false
+        var lo = Double.MAX_VALUE; var hi = -Double.MAX_VALUE
+        val now = hist.last().t
+        for (p in hist) if (now - p.t <= PlateTuning.LOW_WINDOW) { lo = min(lo, p.y); hi = max(hi, p.y) }
+        return hi - lo >= need()
     }
 
     /** The height [y] at [t]. A rep the moment it is certain, else null. */
@@ -449,15 +611,30 @@ class PlateCounter(private val unit: Double) {
             if (d2.size > 300) d2.subList(0, 100).clear()
         }
         prev2 = prev; prev = y
+        hist.addLast(Seen(t, y))
+        while (t - hist.first().t > PlateTuning.MAX_LIFT_SEC + 0.5) hist.removeFirst()
         if (low.isNaN()) { low = y; lowT = t; return null }
         if (armed) {
             if (y < low) { low = y; lowT = t }
+            // Still at the bottom: the lift starts from the last moment there (not from a low point long before).
+            else if (!rising && y <= low + max(0.4 * PlateTuning.MIN_RISE_PX, 2.5 * noise())) lowT = t
             if (t - lowT > PlateTuning.MAX_REP_SEC) { low = y; lowT = t }
             if (!rising && y - low >= need()) { rising = true; peak = y; peakT = t }
             if (rising) {
                 if (y > peak) { peak = y; peakT = t }
-                val rise = peak - low
+                var rise = peak - low
+                if (t - lowT > PlateTuning.MAX_LIFT_SEC) {
+                    // Too slow for a lift (a drift, the plates picked up and now hanging): the bottom is where they have
+                    // been lowest lately, the top the highest since.
+                    val lo = hist.filter { t - it.t <= PlateTuning.LOW_WINDOW }.minBy { it.y }
+                    low = lo.y; lowT = lo.t
+                    val hi = hist.filter { it.t >= lowT }.maxBy { it.y }
+                    peak = hi.y; peakT = hi.t
+                    rise = peak - low
+                    if (rise < need()) { rising = false; return null }
+                }
                 if (peak - y >= max(PlateTuning.TURN * rise, 2.5 * noise()) && peakT - lowT >= PlateTuning.MIN_LIFT_SEC) {
+                    if (!steep(rise)) { rising = false; low = y; lowT = t; return null }
                     val rep = PlateRep(t, peakT, lowT, rise, low, peak)
                     reps += rep
                     armed = false; rising = false
@@ -504,9 +681,9 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
     var alive: Boolean
         private set
     /** Reps since it was found: whether it moves like a lifted weight. */
-    var practice = PlateCounter(unit)
+    var practice = PlateCounter(unit, grey.height.toDouble())
     /** Reps since the set began: the count, if this is the weight. */
-    var counter = PlateCounter(unit)
+    var counter = PlateCounter(unit, grey.height.toDouble())
     /** Sampled positions looked at in the last frame (the work it cost). */
     var cost = 0
         private set
@@ -705,7 +882,7 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
         onRecent = false
         if (!alive) return
         val px = dx + vx; val py = dy + vy
-        val reach = reachPx + 1.5 * abs(vy)
+        val reach = reachPx + 1.5 * abs(vy) + (if (anchor) 0.0 else PlateTuning.LOST_GROW * bad)
         val ky = ceil(reach / sy).toInt()
         val kx = 1 + ceil(abs(vx) / sx).toInt()
         val cx0 = px.roundToInt()
@@ -743,6 +920,12 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
         }
     }
 
+    /** Frames in a row it matched under [PlateTuning.SEEN_Q] (the tracker lets it go after [PlateTuning.POOR_FRAMES]). */
+    internal var poor = 0
+
+    /** Let go: it has matched poorly too long. */
+    internal fun drop() { alive = false }
+
     /** Close enough to [other] (where a lost plate was) in place and size to be the same plate found again. */
     fun near(other: PlateTrack): Boolean {
         val a = now(); val b = other.now()
@@ -762,7 +945,8 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
  */
 class Steady {
     private val anchors = ArrayList<PlateTrack>()
-    private var motion: FloatArray? = null
+    // In doubles, as the bench's: in floats a cell right at the "still" line went the other way, and another anchor was taken.
+    private var motion: DoubleArray? = null
     private var prev: FloatArray? = null
     /** The shake now (pixels, upright), from where the anchors were when the first ones were chosen. */
     var dx = 0.0
@@ -778,15 +962,15 @@ class Steady {
 
     private var watched = 0
     /** The running maximum of each small-picture cell's change between frames (grey levels), once there are two frames. */
-    val moved: FloatArray? get() = motion
+    val moved: DoubleArray? get() = motion
 
     /** Every frame, the small picture: what has moved lately. */
     fun watch(small: FloatArray) {
         watched++
         val p = prev
         if (p != null && p.size == small.size) {
-            val m = motion?.takeIf { it.size == small.size } ?: FloatArray(small.size).also { motion = it }
-            for (i in small.indices) m[i] = max(m[i] * PlateTuning.MOTION_DECAY, abs(small[i] - p[i]))
+            val m = motion?.takeIf { it.size == small.size } ?: DoubleArray(small.size).also { motion = it }
+            for (i in small.indices) m[i] = max(m[i] * PlateTuning.MOTION_DECAY, abs(small[i].toDouble() - p[i]))
         }
         prev = small.copyOf()
     }
@@ -857,6 +1041,55 @@ class Steady {
     private fun median(s: List<Double>): Double = if (s.size % 2 == 1) s[s.size / 2] else 0.5 * (s[s.size / 2 - 1] + s[s.size / 2])
 }
 
+/**
+ * Whether the camera itself moves: the whole view changes (most of it at once, with the frame's mean brightness taken
+ * out, so the exposure does not count) or shifts (the picture of a moment ago, shifted by a block or two, explains this
+ * one far better than unshifted). A person moving in front changes part of the view, not most of it, and does not shift
+ * it.
+ */
+class ViewWatch {
+    private var prev: DoubleArray? = null
+    /** The share of blocks that changed in the last frame. */
+    var share = 0.0
+        private set
+    /** The view shifted as a whole in the last frame. */
+    var shifted = false
+        private set
+
+    /** Every frame, the small picture ([w] × [h] cells). */
+    fun watch(small: FloatArray, w: Int, h: Int) {
+        val k = PlateTuning.VIEW_CELLS
+        val bw = w / k; val bh = h / k
+        val c = DoubleArray(bw * bh)
+        for (y in 0 until bh * k) for (x in 0 until bw * k) c[(y / k) * bw + x / k] += small[y * w + x].toDouble()
+        var mean = 0.0
+        for (i in c.indices) { c[i] /= (k * k).toDouble(); mean += c[i] }
+        mean /= c.size
+        val gain = 128.0 / max(1.0, mean)
+        for (i in c.indices) c[i] *= gain
+        val p = prev?.takeIf { it.size == c.size }
+        prev = c
+        share = 0.0; shifted = false
+        if (p == null) return
+        var changed = 0; var e0 = 0.0
+        for (i in c.indices) { val d = abs(c[i] - p[i]); e0 += d; if (d > PlateTuning.CHANGE_GREY) changed++ }
+        share = changed.toDouble() / c.size
+        e0 /= c.size
+        if (e0 <= PlateTuning.SHIFT_GREY) return
+        var best = e0
+        val r = PlateTuning.SHIFT_CELLS
+        for (dy in -r..r) for (dx in -r..r) {
+            if (dx == 0 && dy == 0) continue
+            var sum = 0.0; var n = 0
+            for (y in max(0, dy) until bh + min(0, dy)) for (x in max(0, dx) until bw + min(0, dx)) {
+                sum += abs(c[y * bw + x] - p[(y - dy) * bw + (x - dx)]); n++
+            }
+            if (n > 0) best = min(best, sum / n)
+        }
+        shifted = best < PlateTuning.SHIFT_GAIN * e0
+    }
+}
+
 /** What the tracker says after a frame. */
 class PlateView(
     /** The weight is followed and matched well right now. */
@@ -884,7 +1117,27 @@ class PlateTracker {
     private var lastSearch = -1000
     /** Candidates that had their chance lately (box, when). */
     private val tried = ArrayList<Pair<DoubleArray, Double>>()
-    val steady = Steady()
+    /** The camera's shake; a new one after the camera moved. */
+    var steady = Steady()
+        private set
+    val view = ViewWatch()
+    /** The camera itself moves or has just moved: nothing is followed, seen or counted until it stands still. */
+    var disturbed = false
+        private set
+    private var calmSince = Double.NaN
+    /** How often everything found was void because the camera moved, and why the last time (for the trace). */
+    var voids = 0
+        private set
+    var why = ""
+        private set
+    private var anchorsAt = Double.NaN
+    private var pictureH = 0.0
+    /** The set's counted reps' rises, in plate widths (the usual rise, carried across finding the plates again). */
+    private val usual = ArrayList<Double>()
+    private var lastRepT = -1e9
+    /** The blobs the last search did not keep, and why (for the trace). */
+    var lastRejected: List<PlateReject> = emptyList()
+        private set
     var counting = false
         private set
     var count = 0
@@ -899,11 +1152,31 @@ class PlateTracker {
     var lastCost = 0L
         private set
     val following: Int get() = tracks.size
+    /** The candidates followed now (for the trace). */
+    val followed: List<PlateTrack> get() = tracks
 
     fun begin() {
         counting = true
         count = 0
-        for (tr in tracks) tr.counter = PlateCounter(tr.unit)
+        usual.clear(); lastRepT = -1e9
+        for (tr in tracks) tr.counter = PlateCounter(tr.unit, pictureH)
+    }
+
+    /**
+     * The camera itself moved: whatever was found is somewhere else now, or gone. Nothing is followed or counted until
+     * the view is still again; then the finding starts from scratch. The count so far is kept.
+     */
+    private fun void(reason: String) {
+        if (!disturbed) voids++
+        tracks.clear(); chosen = null; lost = null; tried.clear()
+        steady = Steady(); anchorsAt = Double.NaN
+        disturbed = true; calmSince = Double.NaN; why = reason
+    }
+
+    private fun carried(): Double {
+        if (usual.isEmpty()) return 0.0
+        val s = usual.subList(max(0, usual.size - 5), usual.size).sorted()
+        return if (s.size % 2 == 1) s[s.size / 2] else 0.5 * (s[s.size / 2 - 1] + s[s.size / 2])
     }
 
     fun end() { counting = false }
@@ -917,10 +1190,38 @@ class PlateTracker {
      */
     fun push(t: Double, grey: Grey, small: FloatArray, sw: Int, sh: Int, block: Double): PlateView {
         frame++
+        pictureH = grey.height.toDouble()
+        searched = false
+        view.watch(small, sw, sh)
+        if (view.share >= PlateTuning.MOVE_SHARE || view.shifted) {
+            void(if (view.share >= PlateTuning.MOVE_SHARE) "view changed ${(100 * view.share).roundToInt()}%" else "view shifted")
+        }
+        if (disturbed) {
+            // Wait for the camera to stand still again.
+            if (view.share < PlateTuning.STILL_SHARE && !view.shifted) {
+                if (calmSince.isNaN()) calmSince = t
+                if (t - calmSince >= PlateTuning.STILL_SEC) { disturbed = false; lastSearch = -1000; why = "still again" }
+            } else calmSince = Double.NaN
+            if (disturbed) { lastCost = 0; return PlateView(false, null, null, 0.0, emptyList(), count) }
+        }
         steady.watch(small)
         steady.follow(grey)
+        if (steady.valid) {
+            // The still anchors themselves moved up or down: the phone slid or tipped. (Not across: anchors are patches
+            // of level edges, which say nothing about a shift along them.)
+            if (anchorsAt.isNaN()) anchorsAt = steady.dy
+            else if (abs(steady.dy - anchorsAt) > PlateTuning.MOVED_H * grey.height) {
+                void("anchors moved")
+                lastCost = 0
+                return PlateView(false, null, null, 0.0, emptyList(), count)
+            }
+        }
         var cost = steady.lastCost.toLong()
-        for (tr in tracks) { tr.follow(grey); cost += tr.cost.toLong() * tr.samples }
+        for (tr in tracks) {
+            tr.follow(grey); cost += tr.cost.toLong() * tr.samples
+            tr.poor = if (tr.q < PlateTuning.SEEN_Q) tr.poor + 1 else 0
+            if (tr.poor >= PlateTuning.POOR_FRAMES) tr.drop()
+        }
         lastCost = cost
         tracks.removeAll { !it.alive }
         chosen?.let { if (it !in tracks) { lost = it; chosen = null } }
@@ -933,11 +1234,12 @@ class PlateTracker {
         // Once the weight has proven itself in the set, the others are no longer worth following or looking for.
         val settled = counting && c != null && c.counter.reps.size >= PlateTuning.PROVEN_REPS
         if (settled) tracks.retainAll { it === c }
-        searched = false
         if (!settled && frame - lastSearch >= every) {
             lastSearch = frame
             searched = true
-            lastFound = PlateFinder.find(small, sw, sh, block)
+            val rejected = ArrayList<PlateReject>()
+            lastFound = PlateFinder.find(small, sw, sh, block, rejected)
+            lastRejected = rejected
             // Which to follow first: what has moved lately goes ahead (choosing it still takes reps).
             val moved = steady.moved
             val order = if (moved == null) lastFound else lastFound.sortedByDescending { c ->
@@ -954,7 +1256,7 @@ class PlateTracker {
                     // Full: one candidate that has had its chance and not moved gives its place to the next one not
                     // tried lately, so a plate that looks less like one still gets followed.
                     if (swapped || tried.any { overlap(b, it.first) > 0.2 || nested(b, it.first) }) continue
-                    val victim = tracks.filter { it !== chosen && it.practice.reps.isEmpty() && t - it.born >= PlateTuning.EXPLORE_SEC }
+                    val victim = tracks.filter { it !== chosen && it.practice.reps.isEmpty() && t - it.born >= PlateTuning.EXPLORE_SEC && !it.practice.stirring() }
                         .minByOrNull { it.score } ?: break
                     tried += victim.box to t
                     tracks.remove(victim)
@@ -982,12 +1284,19 @@ class PlateTracker {
             if (tr.q < PlateTuning.LOST_Q) continue
             val u = up(tr)
             tr.practice.push(t, u)
+            val carry = carried()
+            tr.practice.carried = carry; tr.counter.carried = carry
             if (counting) {
                 val r = tr.counter.push(t, u)
                 if (r != null && tr === chosen) fresh = fresh + r
             }
         }
-        fresh = choose(fresh)
+        // Only reps after the last one counted (a plate found again, or another one taken over, may have counted the same).
+        fresh = choose(fresh).filter { it.t > lastRepT }
+        for (r in fresh) {
+            usual += r.rise / max(1e-6, chosen!!.unit)
+            lastRepT = r.t
+        }
         count += fresh.size
         val now = chosen
         var height: Double? = null
@@ -997,8 +1306,19 @@ class PlateTracker {
             // Not smoothed: it is a fraction of a pixel steady already, and a 50 ms average lagged big lifts by 2 px.
             height = raw
         }
-        val seen = now != null && now.q >= PlateTuning.SEEN_Q && (now.score >= PlateTuning.SEEN_SCORE || now.practice.reps.isNotEmpty())
+        val seen = !disturbed && now != null && now.q >= PlateTuning.SEEN_Q && (now.score >= PlateTuning.SEEN_SCORE || now.practice.reps.isNotEmpty())
         return PlateView(seen, now?.now(), height, now?.q ?: 0.0, fresh, count)
+    }
+
+    /**
+     * Reps handed to the count at once (a plate that has just proven itself): not those far smaller than the biggest of
+     * them (the plates jiggling on the strap before the first real lift).
+     */
+    private fun quick(reps: List<PlateRep>): Int = reps.count { it.top - it.start <= PlateTuning.PROOF_LIFT_SEC }
+
+    private fun real(reps: List<PlateRep>): List<PlateRep> {
+        val top = reps.maxOfOrNull { it.rise } ?: return emptyList()
+        return reps.filter { it.rise >= PlateTuning.USUAL_SHARE * top }
     }
 
     /** The candidate and the space above it (strap, hand, forearm) and beside it: no anchor there. */
@@ -1013,32 +1333,36 @@ class PlateTracker {
      */
     private fun choose(fresh: List<PlateRep>): List<PlateRep> {
         if (tracks.isEmpty()) return fresh
-        // Moving like a weight counts only for what also looks somewhat like plates (not a leg bobbing along).
+        // Moving like a weight counts only for what also looks somewhat like plates (not a leg bobbing along), and not
+        // far less so than the best-looking thing followed.
+        val least = max(PlateTuning.MOVE_SCORE, PlateTuning.MOVE_LOOK * tracks.maxOf { it.score })
         val best = tracks.maxWith(
             compareBy<PlateTrack>(
-                { it.score >= PlateTuning.MOVE_SCORE && it.practice.reps.size >= PlateTuning.PROVEN_REPS },
-                { if (it.score >= PlateTuning.MOVE_SCORE) it.counter.reps.size else 0 },
+                { it.score >= least && quick(it.practice.reps) >= PlateTuning.PROVEN_REPS },
+                { if (it.score >= least) quick(it.counter.reps) else 0 },
                 { it.score },
             ),
         )
         val c = chosen
         if (c == null) {
             chosen = best
-            val proven = best.score >= PlateTuning.MOVE_SCORE && best.counter.reps.size >= PlateTuning.PROVEN_REPS
-            return if (counting && count == 0 && proven) best.counter.reps.toList() else fresh
+            // Newly taken for the weight once it has proven itself: its reps of this set are the count's (those after the
+            // last one counted: after the camera moved, the plates are found again and prove themselves anew).
+            val proven = best.score >= least && quick(best.counter.reps) >= PlateTuning.PROVEN_REPS
+            return if (counting && proven) real(best.counter.reps) else fresh
         }
         if (best === c) return fresh
         var out = fresh
-        if (best.score < PlateTuning.MOVE_SCORE) {
+        if (best.score < least) {
             // Not a candidate for taking over.
         } else if (counting) {
-            if (c.counter.reps.isEmpty() && best.counter.reps.size >= PlateTuning.PROVEN_REPS) {
+            if (c.counter.reps.isEmpty() && quick(best.counter.reps) >= PlateTuning.PROVEN_REPS) {
                 chosen = best
-                out = best.counter.reps.toList()
+                out = real(best.counter.reps)
             }
-        } else if (best.practice.reps.size >= PlateTuning.PROVEN_REPS && c.practice.reps.size < PlateTuning.PROVEN_REPS) {
+        } else if (quick(best.practice.reps) >= PlateTuning.PROVEN_REPS && quick(c.practice.reps) < PlateTuning.PROVEN_REPS) {
             chosen = best
-        } else if (c.practice.reps.size < PlateTuning.PROVEN_REPS && best.score > PlateTuning.BETTER * c.score) {
+        } else if (quick(c.practice.reps) < PlateTuning.PROVEN_REPS && best.score > PlateTuning.BETTER * c.score) {
             chosen = best
         }
         return out

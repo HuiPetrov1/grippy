@@ -45,8 +45,9 @@ class PlateBenchTests {
                 val grey = ArrayGrey(w, h, pixels)
                 val start = System.nanoTime()
                 if (!began && t >= begin) { tracker.begin(); began = true }
-                // The bench's small picture is OpenCV's, in whole grey levels: the same here, so a close call goes the same way.
-                val small = smallOf(grey, block).also { a -> for (k in a.indices) a[k] = Math.round(a[k]).toFloat() }
+                // The bench's small picture is OpenCV's, in whole grey levels (halves to even): the same here, so a close
+                // call goes the same way (rounding halves up, a striped floor tipped which anchor was taken).
+                val small = smallOf(grey, block).also { a -> for (k in a.indices) a[k] = Math.rint(a[k].toDouble()).toFloat() }
                 val v = tracker.push(t, grey, small, w / block, h / block, block.toDouble())
                 nanos += System.nanoTime() - start
                 count = v.count

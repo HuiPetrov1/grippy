@@ -53,7 +53,9 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   followed area marked (the "camera view" on the main phone: with the back camera in use the camera
   phone's own screen faces away, so this is how the framing is checked). The other way: the commands, and
   for the TV the Fitboard link with its write key, each set's exercise, weight, arm and place, when a countdown
-  starts and what comes next (Bluetooth protocol 2, `CamProtocol.kt`). The key crosses only this link and is
+  starts and what comes next (Bluetooth protocol 3, `CamProtocol.kt`; 3 changed no message, it marks the app's
+  generation so the main phone can say "The camera phone has an older Grippy" when the two differ, and the camera
+  phone looks for an update itself each time its camera opens and says so on its screen). The key crosses only this link and is
   kept on the camera phone until the main phone sends another (or none).
 - **What leaves the camera phone (the TV):** with a TV link from the main phone (Settings → TV dashboard there)
   and "Show sets live on the TV" on (camera phone, Settings → Camera phone; on by default once a link has
@@ -64,30 +66,47 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   WebSocket of their own so they can never hold up a rep: up to 12 a second (fewer when the network lags: a
   picture is skipped, never queued), 480×640 JPEG under 40 KB at most, and smaller when the Fitboard asks
   (a slow TV takes in small pictures faster: down to 96×128, 3 KB). Before a set (resting, counting down) a picture is
-  the camera's whole view, so it can be aimed from the TV; while counting it is a zoomed cut around the forearm,
-  the hand, the strap and the weight, with a mark on the weight. They go to that Fitboard and nowhere else; the
-  phone keeps none of them. No other photos or video leave the camera phone. With the switch off, or without a
-  link, nothing goes to the TV at all. The camera phone's screen says whether the TV is reached ("TV: live",
-  "TV: no internet on this phone", "TV: key refused", …).
+  the camera's whole view, so it can be aimed from the TV; while counting it is a steady zoomed cut of only the hand
+  and the weight (from just under the plates to just above the hand holding the strap, found by what moves with the
+  plates), with a mark on the weight. They go to that Fitboard and nowhere else; the
+  phone keeps none of them. With the switch off, or without a link, nothing goes to the TV at all. The camera
+  phone's screen says whether the TV is reached ("TV: live", "TV: no internet on this phone", "TV: key refused", …).
+- **What leaves the camera phone (tuning the counting):** with "Keep each set to tune the counting" on (camera
+  phone, Settings → Camera phone; on by default) and a TV link from the main phone, after each set the camera phone
+  also sends that set to the same Fitboard, in the background (`TraceUpload.kt`): what the camera measured (the
+  trace, numbers only, gzipped) and **a few full-size pictures** of what the camera saw (`Stills.kt`): when the
+  weight is first found, each time it is found again after being lost, when it has been unseen for 3 s, and every
+  10 s while counting, at most 12 a set, 1280×960 upright JPEG (quality 85, about 150–300 KB each), each with its
+  moment and what the tracker thought then. Nothing is sent while a set is being counted. The Fitboard keeps the
+  newest 40 sets (fewer if they pass 150 MB), behind the write key only (the TV's view key cannot read them), and
+  the person's PC fetches them (Fitboard's `scripts/trace-pull.mjs`). They go to that Fitboard and nowhere else; on
+  the phone the pictures wait only until they are sent (at most 10 sets wait). No other photos or video leave the
+  camera phone. With the switch off nothing is kept or sent, and what still waited is deleted.
 - **The TV's numbers** (`PlateTracker.kt`, `LiveSet.kt`, `Fatigue.kt`): the height that is drawn is the
   plates' own height, measured at the camera's resolution to a fraction of a pixel against one reference
   picture of them, so it cannot drift. Per rep: the time up, the time down, its range and lifting speed against
-  the first 3 reps, and the range in centimetres only when the hand model saw the hand steadily (the palm as a
+  the first 3 reps (taken again when it is clearly off, and after the camera was moved), and the range in centimetres only when the hand model saw the hand steadily (the palm as a
   ruler, ±10 %; the hand model is asked once a second and is used for nothing else). Closeness to failure
   follows velocity-based training: the lifts' loss of speed (failure taken at half the first reps' speed), a
   shrinking range, longer pauses, and a lift that stalls part way up (reported at once, mid-rep).
 - **How it counts: the weight, or nothing** (`PlateTracker.kt`; why and how is in its header). The exercises
   this is used for lift dark plates by a strap. The plates are *found* by what they look like and where they
-  are (dark, compact, plate-sized, low in the picture) in a small copy of the frame, before anything moves, so
-  the person can aim the camera ("Weight found", a box around them). They are *followed* in the full 1280×960
+  are (dark, compact, the biggest such thing in the lower part of the picture: on the floor or hanging, near or
+  far) in a small copy of the frame, before anything moves, so the person can aim the camera ("Weight found", a box
+  around them). They are *followed* in the full 1280×960
   frame, in a small window around them, and *confirmed* by going up and down like a lifted weight. A rep is
-  counted the moment the plates have come 30 % back down from the top of a lift, once. There is one count:
+  counted the moment the plates have come 30 % back down from the top of a lift, once, and only when it is a real
+  lift (0.17 s or more up, standing out of the noise and of the set's other reps; the plates jiggling on the strap,
+  or being picked up, are not reps). When the camera itself is moved (picked up, put down elsewhere) everything
+  found is void: nothing is seen or counted ("The camera is moving: …") until it stands still, then the plates are
+  found again and the count goes on. There is one count:
   the main phone's, the TV's and the measured reps are the same reps. When the plates cannot be seen nothing
   is counted and the screens say "Can't see the weight: move the camera so the plates are in the picture"; it
   never falls back to the hand or to movement in general (the first real set, 2 Dec 2026, did, and counted the
   hand). The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
   `PlateBenchTests` checks the Kotlin against the Python reference when `GRIPPY_PLATELAB` points at the
-  lab's fixtures. Not yet proven on real footage of the real room. `WeightCounter.kt` and `RepCounter.kt` (the
+  lab's fixtures. The first real session (2 Dec 2026, recorded from the TV) is replayed by `.lab/plate/replay.py`:
+  its findings are in `PlateTracker.kt`'s header. Proven there only as far as the TV's small pictures allow. `WeightCounter.kt` and `RepCounter.kt` (the
   tile and hand counters it replaced) are kept but no longer used by the camera.
 - **Framing:** phone on a stand; **the weight in the picture** for the whole rep, with the strap and the
   hand if possible; nothing else moving up and down near it. The main phone's camera view shows the
@@ -115,8 +134,9 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   a plain tile.
 - **Camera phone screen:** the back camera by default; with "Screen off after a set" allowed (device
   admin, lock only) the camera phone switches its screen off when the session ends.
-- **Tuning data:** with "Keep each set's measurements" on, the camera phone writes each set to
-  `Android/data/app.grippy/files/traces/` as numbers only (format in `SetTrace.kt`).
+- **Tuning data:** with "Keep each set to tune the counting" on, the camera phone writes each set to
+  `Android/data/app.grippy/files/traces/` as numbers only (format in `SetTrace.kt`), and sends it with its stills
+  to the Fitboard (above); `node scripts/trace-pull.mjs` in Fitboard fetches them into `.lab/real-sets/<set>/`.
   "Send the last sets" (camera phone, Settings → Camera phone) zips the newest 8 for the share sheet;
   or `adb pull` them. Replay one with `tools/repcount/eval.py --bin3` (exactly as the phone counted).
 - **Testing without the main phone:** `scripts/grippy-camtest.py` plays the main phone from a

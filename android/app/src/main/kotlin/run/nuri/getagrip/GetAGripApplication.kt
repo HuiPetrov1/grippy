@@ -132,6 +132,8 @@ class GetAGripApplication : Application() {
         SessionForegroundService.cancelStaleCard(this)
         // Grippy: a phone that is the camera goes back to waiting as soon as the app's process is up.
         app.grippy.camera.CameraLinkService.start(this)
+        // Grippy: camera sets not yet sent to the person's Fitboard (no network when they ended) go now.
+        app.grippy.camera.TraceUpload.kick(this)
     }
 
     /// **The engine's display strings resolve through the app's string resources.**

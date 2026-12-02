@@ -30,6 +30,8 @@ internal class Room(val w: Int = 480, val h: Int = 640, seed: Int = 1, val plate
         val gain: Double = 1.0, val plate: Boolean = true, val swing: Double = 0.0, val others: Boolean = true,
         /** 0 lying flat … 1 tipped well up (a single plate on a strap through its hole tips as it is lifted). */
         val tip: Double = 0.0,
+        /** The dark laptop on the bed (in the lower part of the picture, where plates may hang: a candidate). */
+        val laptop: Boolean = true,
     )
 
     private var noise = seed.toLong() * 6364136223846793005L + 1442695040888963407L
@@ -88,7 +90,7 @@ internal class Room(val w: Int = 480, val h: Int = 640, seed: Int = 1, val plate
         for (y in max(0, Y(0.22).toInt()) until min(h, Y(0.40).toInt())) for (x in max(0, X(0.43).toInt()) until w) {
             px[y * w + x] = (175 + 25 * sin((x - sx) / (9.0 * w / 960)) * cos((y - sy) / (13.0 * h / 1280))).toFloat()
         }
-        rect(X(0.1), Y(0.53), X(0.3), Y(0.66), 85.0)                                  // a laptop
+        if (p.laptop) rect(X(0.1), Y(0.53), X(0.3), Y(0.66), 85.0)                   // a laptop
         // The person: shirt, head, trousers, socks.
         val bx = p.sway
         rect(X(0.56) + bx, Y(0.42) + 0.3 * bx, X(0.88) + bx, Y(0.63), 205.0)
@@ -273,8 +275,10 @@ class PlateTrackerTests {
         val lifts = Lifts(15, 10.0)
         val run = runRoom(Room(), lifts.end + 2.0) { t -> Room.Pose(plate = false, hand = 3 * lifts.at(t), sway = 10 * sin(2 * PI * t / 3.3)) }
         assertEquals(0, run.counts.size)
-        // Nothing else plate-like there either: nothing is taken for the weight.
-        val none = runRoom(Room(), 8.0) { t -> Room.Pose(plate = false, others = false, hand = 3 * lifts.at(t)) }
+        // Nothing else plate-like there either: nothing is taken for the weight. (A dark laptop on the bed would be: the
+        // plates may hang anywhere in the lower part of the picture, so a dark block there is a candidate until something
+        // lifts; it is never counted, as it never goes up and down.)
+        val none = runRoom(Room(), 8.0) { t -> Room.Pose(plate = false, others = false, laptop = false, hand = 3 * lifts.at(t)) }
         assertEquals(0, none.counts.size)
         assertFalse(none.views.last().second.seen)
     }
@@ -399,7 +403,7 @@ class RepSessionTests {
         while (t < lifts.end + 1.0) {
             // Nothing else plate-like on the floor either (a dark block there would be marked as the weight until
             // something lifts: see the report; it is never counted, as it never goes up and down).
-            out = feed(session, room, t, Room.Pose(plate = false, others = false, hand = 3 * lifts.at(t), sway = 15 * sin(2 * PI * t / 3.3)))
+            out = feed(session, room, t, Room.Pose(plate = false, others = false, laptop = false, hand = 3 * lifts.at(t), sway = 15 * sin(2 * PI * t / 3.3)))
             t += 1 / FPS
         }
         assertEquals(0, out!!.count)

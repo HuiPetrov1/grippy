@@ -188,11 +188,24 @@ fun CameraSetupScreen(modifier: Modifier = Modifier) {
             OutlinedCard {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Keep each set's measurements", style = textStyle(15.5.sp, FontWeight.SemiBold, c.text))
-                        Text("Hand positions and tiny brightness maps per frame (64×48 at most), never photos or video. Used to check and tune the counting.",
-                            style = textStyle(13.sp, FontWeight.Normal, c.text2))
+                        Text("Keep each set to tune the counting", style = textStyle(15.5.sp, FontWeight.SemiBold, c.text))
+                        val fitboard = remember { CameraRole.tvLink(context)?.first?.removePrefix("https://") }
+                        Text(
+                            if (!keep) "Off: nothing about your sets is kept on this phone or sent anywhere."
+                            else "What the camera measured in each set (where the weight was, how sure it was, each rep, as numbers) " +
+                                "is kept on this phone. After each set, those numbers and a few full-size pictures from the camera " +
+                                "(at most 12 a set) are also sent to your own Fitboard" +
+                                (if (fitboard != null) " at $fitboard" else ", once your main phone has sent its TV link") +
+                                ", and nowhere else, so the counting can be tuned. Nothing is sent while you count.",
+                            style = textStyle(13.sp, FontWeight.Normal, c.text2),
+                        )
                     }
-                    Switch(keep, { keep = it; CameraRole.setKeepTraces(context, it) }, colors = SwitchDefaults.colors(checkedTrackColor = c.blue))
+                    Switch(keep, {
+                        keep = it
+                        CameraRole.setKeepTraces(context, it)
+                        // Off: what still waits to be sent is not sent.
+                        if (!it) TraceUpload.forget(context)
+                    }, colors = SwitchDefaults.colors(checkedTrackColor = c.blue))
                 }
                 val kept = remember { SetTrace.count(context) }
                 if (kept > 0) {

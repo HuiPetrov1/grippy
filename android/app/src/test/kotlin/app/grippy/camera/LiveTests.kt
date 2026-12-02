@@ -179,9 +179,12 @@ class LiveCropTests {
         var t = 0.0
         repeat(150) { crop.update(t, group, doubleArrayOf(0.5, 0.7), counting = true); t += 1 / 30.0 }
         val held = crop.cut
+        // The box to frame is steady by construction (the plates' lowest, the hand's highest over a few seconds:
+        // RepSession.frameBox); the weight bobs inside it, and the box wobbles a little.
         repeat(300) { i ->
             val bob = 0.05 * sin(i / 10.0)
-            crop.update(t, doubleArrayOf(0.4 + bob / 5, 0.45 + bob, 0.6, 0.8 + bob), doubleArrayOf(0.5, 0.7 + bob), counting = true)
+            val wobble = 0.005 * sin(i / 3.0)
+            crop.update(t, doubleArrayOf(0.4 + wobble, 0.45 + wobble, 0.6, 0.8 + wobble), doubleArrayOf(0.5, 0.7 + bob), counting = true)
             t += 1 / 30.0
         }
         assertEquals(held, crop.cut)
@@ -236,6 +239,6 @@ class TvHandoverTests {
         assertEquals(listOf(0x03, Hand.Left.ordinal), CamCodec.encode(CamCommand.Begin(Hand.Left)).map { it.toInt() })
         assertEquals(listOf(0x04), CamCodec.encode(CamCommand.End).map { it.toInt() })
         assertEquals(CamCommand.Wake(false, "Curl"), CamCodec.decodeCommand(CamCodec.encode(CamCommand.Wake(false, "Curl"))))
-        assertEquals(2, CamLink.PROTOCOL)
+        assertEquals(3, CamLink.PROTOCOL)   // 3 only marks the app's generation: no message changed
     }
 }

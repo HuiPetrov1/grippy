@@ -480,6 +480,38 @@ multiply-adds per second in total, a few ms per learning step expected on a phon
 - Relearning when the user switches exercise without begin(): implemented, never triggered by any clip.
 - The pause test is synthetic (frozen frame + measured noise), not a real resting person.
 
+## Run 7 — after the first real session (2 Dec 2026, evening)
+
+The plate tracker's first real session was recorded as the TV got it (pictures and messages; private, in
+`.lab/tv-recordings/`). What it showed, and what was changed for it (`camera/PlateTracker.kt`, `RepSession.kt`,
+`LiveSet.kt`, `LiveCrop.kt`; reference `.lab/plate/plate.py`):
+
+- **The real exercise:** the plates hang from the strap at shin height and bob about 7 % of the picture's height,
+  a rep every 0.53–0.6 s (a lift 0.30–0.37 s). Two runs of real reps (9 and 12) were counted right, one per lift.
+- **False reps:** the hanging plates jiggling (0.6–0.9 % of the picture, lifts of 0.10–0.14 s), one-frame jumps,
+  the phone being picked up and put down. Now a rep must be a plausible lift: at least 0.17 s, at least 0.3 % of
+  the picture, the middle of its rise quick; a rise lasting over 3 s moves the bottom up (picking the plates up is
+  not a rep); nothing is counted while the camera itself moves (`ViewWatch`), and what was found is dropped then.
+- **The reference** was taken from jiggles (0.7 % of the picture), so real reps showed a range of 9–12×. It now
+  comes from real reps and is taken again when the last five are more than 2× off it.
+- **Not found at a new place:** with the phone lying on the floor the plates stood mid-picture (bottom at 0.70 of the
+  height) and the score demanded the bottom edge: above the bar in 0 % of the pictures. The score now only prefers
+  lowness, goes by area, and marks down pieces of taller things. On the recorded pictures: plates the best candidate
+  in 84 % (old-app stretch, was 2 %) and 81 % (last place, was 53 %); above the bar in 77–82 % (was 0 %).
+
+**Bench after the change** (made-up sets, 960×1280): every rep counted once in the 13 earlier sets and in the new
+`hang`, `moved`, `last` and `farsmall`; nothing counted in `noplate` and `still`. **Still missing reps:** `far`
+15 of 25 (a print on the made-up shirt bobs like the far plates and proves itself first), `slow` 7 of 10 (lifts up to
+2.6 s), `hangpick` 23 of 24, `lastpick` 10 of 15 and `lastmove` 8 of 16 (plates lost and found again in mid-set; one
+rep counted where nothing was lifted in `lastmove`).
+
+**Not proven:** the recorded pictures are small JPEGs at 5–10 a second, cut at unknown places while counting, so they
+cannot show exact heights, rep timing or the camera-movement watch at 30 frames a second. At the last place the
+follower can still take the person's knee before the plates prove themselves. From this version on the camera phone
+sends each set's trace (version 7: what was chosen and why, every search with each candidate's reason) and up to 12
+full-size stills to the person's own Fitboard (`camera/TraceUpload.kt`, `Stills.kt`; pulled with Fitboard's
+`scripts/trace-pull.mjs`): the next tuning is to be done on those.
+
 ## 12. Files
 
 - `repcounter.py` — the reference (features, counter, hand tracks, session). `eval.py` — replay all traces/variants,

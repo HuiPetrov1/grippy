@@ -16,8 +16,13 @@ object CamLink {
     /** The camera phone notifies events here. */
     val EVENT: UUID = UUID.fromString("7e5f0003-6c1d-4b8e-9a37-677269707079")
     val CLIENT_CONFIG: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-    /** 2: adds [CamCommand.Tv] and [CamCommand.Info]; every message of 1 is unchanged. */
-    const val PROTOCOL = 2
+    /**
+     * 2: adds [CamCommand.Tv] and [CamCommand.Info]; every message of 1 is unchanged.
+     * 3: no message changed. It only marks the camera phone's app as the one that follows the plates alone and
+     * sends its sets for tuning, so the main phone can say when the camera phone still runs an older Grippy (on
+     * 2 Dec 2026 a whole session went to an old camera app, counting nothing, with no hint why).
+     */
+    const val PROTOCOL = 3
     /** Bytes of one hand in a [CamEvent.Frame]: 21 points, x and y, one byte each. */
     const val HAND_BYTES = 42
 }

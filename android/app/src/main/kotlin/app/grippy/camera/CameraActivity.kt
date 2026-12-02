@@ -99,6 +99,8 @@ class CameraActivity : ComponentActivity() {
     /** Screen rotation in degrees, for turning the picture upright by gravity ([Upright.rotation]). */
     @Volatile private var displayDegrees = 0
     private var trace: SetTrace? = null
+    /** A few full-size pictures of each kept set, sent after it with its trace to the person's Fitboard ([TraceUpload]). */
+    private lateinit var stills: Stills
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
     private var preview: Preview? = null
@@ -144,9 +146,15 @@ class CameraActivity : ComponentActivity() {
         handExecutor = Executors.newSingleThreadExecutor()
         tones = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull()
         tv = TvStream(this) { line -> runOnUiThread { ui.tv = line } }
+        stills = Stills(this)
+        // Sets that could not be sent after they ended (no network then) go now.
+        TraceUpload.kick(this)
         ui.byLink = intent.getBooleanExtra(BY_LINK, false)
         ui.front = CameraRole.frontCamera(this)
         CamHub.screenOpen.value = true
+        // This phone is rarely opened as an app, so it would never see that there is an update: look now, and
+        // the camera screen says when there is one.
+        runCatching { app.grippy.update.UpdateManager.check(this) }
         getSystemService(NotificationManager::class.java)?.cancel(CameraLinkService.WAKE_ID)
         publish(CamState.Starting)
         tv.start(ui.exercise)
@@ -206,6 +214,7 @@ class CameraActivity : ComponentActivity() {
         val executor = analysisExecutor
         executor.execute {
             trace?.discard(); trace = null
+            stills.close()
         }
         executor.shutdown()
         handExecutor.execute { tracker?.close(); tracker = null }
@@ -356,6 +365,7 @@ class CameraActivity : ComponentActivity() {
         analysisExecutor.execute {
             val summary = session?.end() ?: return@execute
             trace?.finish(summary, session?.liveEnd?.second, session?.facts() ?: ""); trace = null
+            stills.finish()
             CamHub.events.tryEmit(summary)
             tv.ended(session?.liveEnd, summary.reps.size, summary.durationMs)
             runOnUiThread {
@@ -432,12 +442,14 @@ class CameraActivity : ComponentActivity() {
             val sw = if (turn % 180 == 0) SEARCH_W else SEARCH_H
             val sh = if (turn % 180 == 0) SEARCH_H else SEARCH_W
             reps.picture(t, grey, small, sw, sh, image.width.toDouble() / SEARCH_W, turn).also { o ->
-                if (reps.counting) trace?.plate(t - countingFrom, o.seen, reps.plates, reps.view, grey.width, grey.height)
+                if (reps.counting) trace?.plate(t - countingFrom, o.seen, reps.plates, reps.view, grey.width, grey.height, reps.hand, reps.framed)
             }
         }.onFailure { Log.w(TAG, "following failed", it) }.getOrNull()
         // The TV's picture is cut from this frame now (it is copied out; the rest happens on its own thread),
-        // framed by where the weight is.
-        runCatching { tv.frame(image, t, turn, upright, null, reps.weightBox()) }
+        // framed by the hand and the weight ([RepSession.frameBox]: from under the plates to above the hand).
+        runCatching { tv.frame(image, t, turn, upright, reps.frameBox(), reps.weightBox()) }
+        // A full-size still now and then while counting (a copy here; the JPEG is made on its own thread).
+        if (reps.counting && out != null) trace?.let { kept -> runCatching { stills.frame(kept, image, t - countingFrom, turn, out) } }
         image.close()
         if (out == null) return
         if (reps.counting) {

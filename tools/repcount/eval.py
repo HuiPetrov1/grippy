@@ -185,8 +185,8 @@ def replay_phone_bin3(path, aspect=0.75, weight=True):
         elif kind == 3:
             o += 4          # (v5) the weight's own height as sent to the TV: float32, not needed for counting
             continue
-        elif kind in (4, 5, 6):
-            o = _skip_plate(data, o, kind)      # (v6) the plates as followed: see read_plate
+        elif kind in (4, 5, 6, 7, 8, 9):
+            o = _skip_plate(data, o, kind)      # (v6, v7) the plates as followed: see read_plate
             continue
         else:
             raise ValueError(f"unknown record {kind} at byte {o - 9}")
@@ -196,20 +196,37 @@ def replay_phone_bin3(path, aspect=0.75, weight=True):
 
 
 def _skip_plate(data, o, kind):
-    """Bytes after the time of a v6 plate record."""
+    """Bytes after the time of a v6 / v7 plate record."""
     if kind == 4:
         return o + 1 + 4 + 16 + 4 + 4 + 1 + 1 + 4
     if kind == 5:
         return o + 1 + data[o] * 28
+    if kind == 7:
+        return o + K7
+    if kind == 8:
+        n = data[o]; o += 1 + n * 41
+        m = struct.unpack_from(">H", data, o)[0]
+        return o + 2 + m * 21
+    if kind == 9:
+        return o + 5
     return o + 4 + 16 + 12
 
 
+# v7 kind 7 after its time: state, score, 2 rep counts, view share, shifted, anchors' dy, agree, need, noise, hand,
+# the TV's framed box
+K7 = 1 + 4 + 1 + 1 + 4 + 1 + 4 + 1 + 4 + 4 + 4 + 16
+REASONS = ["", "small", "big", "hollow", "tall", "wide", "high", "bright", "same"]
+VOID = ["still again", "view changed", "view shifted", "anchors moved", "other"]
+
+
 def read_plate(path):
-    """Phone trace v6 (SetTrace.kt): the plates as the phone followed them. Returns dict of per-frame arrays
+    """Phone trace v6 / v7 (SetTrace.kt): the plates as the phone followed them. Returns dict of per-frame arrays
     (t, seen, sure, box (n x 4, fractions), height, shake, anchors, following, cost), the searches (t, candidates
-    [(box, score, dark, fill)]) and the reps (t, n, start, top, rise, low, peak)."""
+    [(box, score, dark, fill)]) and the reps (t, n, start, top, rise, low, peak); v7 also `why` (per frame: what is
+    taken for the weight and why, the camera's own movement, the rise needed, the hand, the TV's cut; per search: every
+    candidate with its score's parts and flags, every blob not kept and why) and `voids` (the camera moved)."""
     data = open(path, "rb").read()
-    frames = []; searches = []; reps = []
+    frames = []; searches = []; reps = []; why = []; voids = []
     o = 0
     while o < len(data):
         kind = data[o]; t = struct.unpack_from(">d", data, o + 1)[0]; o += 9
@@ -233,11 +250,37 @@ def read_plate(path):
             n = struct.unpack_from(">i", data, o)[0]; start, top = struct.unpack_from(">2d", data, o + 4)
             rise, low, peak = struct.unpack_from(">3f", data, o + 20); o += 32
             reps.append(dict(t=t, n=n, start=start, top=top, rise=rise, low=low, peak=peak))
+        elif kind == 7:
+            state = data[o]; score = struct.unpack_from(">f", data, o + 1)[0]; practice, counted = data[o + 5], data[o + 6]
+            share = struct.unpack_from(">f", data, o + 7)[0]; shifted = data[o + 11]
+            dy = struct.unpack_from(">f", data, o + 12)[0]; agree = data[o + 16]
+            need, noise, hand, f0, f1, f2, f3 = struct.unpack_from(">7f", data, o + 17)
+            why.append(dict(t=t, state=["none", "look", "moved", "camera moving"][state], score=score, practice=practice,
+                            counted=counted, share=share, shifted=shifted, anchors_dy=dy, anchors_agree=agree, need=need,
+                            noise=noise, hand=hand, framed=(f0, f1, f2, f3)))
+            o += K7
+        elif kind == 8:
+            n = data[o]; o += 1
+            cands = []
+            for k in range(n):
+                v = struct.unpack_from(">10f", data, o); flags = data[o + 40]; o += 41
+                cands.append(dict(box=v[0:4], score=v[4], dark=v[5], fill=v[6], low=v[7], size=v[8], level=v[9],
+                                  part=bool(flags & 1), side=bool(flags & 2), followed=bool(flags & 4), chosen=bool(flags & 8)))
+            m = struct.unpack_from(">H", data, o)[0]; o += 2
+            rejected = []
+            for k in range(m):
+                v = struct.unpack_from(">5f", data, o); r = data[o + 20]; o += 21
+                rejected.append(dict(box=v[0:4], level=v[4], why=REASONS[r] if r < len(REASONS) else str(r)))
+            searches.append((t, [tuple(c["box"]) + (c["score"], c["dark"], c["fill"]) for c in cands]))
+            why.append(dict(t=t, search=cands, rejected=rejected))
+        elif kind == 9:
+            r = data[o]; share = struct.unpack_from(">f", data, o + 1)[0]; o += 5
+            voids.append(dict(t=t, why=VOID[r] if r < len(VOID) else str(r), share=share))
         else:
             raise ValueError(f"unknown record {kind} at byte {o - 9}")
     f = np.array(frames, dtype=np.float64).reshape(-1, 12)
     return dict(t=f[:, 0], seen=f[:, 1], sure=f[:, 2], box=f[:, 3:7], height=f[:, 7], shake=f[:, 8], anchors=f[:, 9],
-                following=f[:, 10], cost=f[:, 11], searches=searches, reps=reps)
+                following=f[:, 10], cost=f[:, 11], searches=searches, reps=reps, why=why, voids=voids)
 
 
 def main(args):

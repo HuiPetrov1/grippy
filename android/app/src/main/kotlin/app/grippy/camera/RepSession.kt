@@ -61,6 +61,15 @@ class RepSession(aspect: Float) {
     private var last = Output(0, 0, Tracking.None, emptyList())
     private var lastView: PlateView? = null
     private val heights = ArrayDeque<Pair<Double, Double>>()
+    /** The hand above the plates, for the TV's cut ([frameBox]). */
+    private val reach = HandReach()
+    /** The plates' box lately (time, upright pixels), for the cut: their lowest bottom, their highest top. */
+    private val boxes = ArrayDeque<Pair<Double, DoubleArray>>()
+    private var handTop: Double? = null
+    private var followed: PlateTrack? = null
+    private var voidsSeen = 0
+    /** The box to frame on the TV (upright pixels: from under the plates to above the hand), while counting and seen. */
+    private var frame: DoubleArray? = null
 
     val reps: List<RepMark> get() = marks.toList()
     val count: Int get() = marks.size
@@ -77,15 +86,33 @@ class RepSession(aspect: Float) {
     fun picture(t: Double, grey: Grey, small: FloatArray, sw: Int, sh: Int, block: Double, rotation: Int): Output {
         lastT = max(lastT, t)
         if (rotation != this.rotation || size != (grey.width to grey.height)) {
-            // Turned: what was found is somewhere else now. The count of a set going on is kept.
+            // Turned: what was found is somewhere else now, as when the camera moved. The count of a set going on is kept.
+            val first = this.rotation < 0
             this.rotation = rotation
             size = grey.width to grey.height
             tracker = PlateTracker().also { if (counting) it.begin() }
             heights.clear()
+            voidsSeen = if (first) 0 else -1
         }
         val v = tracker.push(t, grey, small, sw, sh, block)
         lastView = v
+        val moved = tracker.voids != voidsSeen
+        voidsSeen = tracker.voids
+        if (moved) {
+            // The camera itself moved: what was found, the heights and the framing are all void.
+            heights.clear(); reach.reset(); boxes.clear(); handTop = null; followed = null
+            seenNow = false; seenSince = Double.NaN; unseenSince = t
+        }
         val seen = steady(t, v.seen)
+        val c = tracker.chosen
+        if (c !== followed) { reach.reset(); boxes.clear(); handTop = null; followed = c }
+        val b = v.box
+        if (seen && c != null && b != null) {
+            handTop = reach.push(t, small, sw, sh, block, c.box, b) ?: handTop
+            boxes.addLast(t to b.copyOf())
+            while (boxes.size > 2 && t - boxes.first().first > LiveCropTuning.SPAN_SEC) boxes.removeFirst()
+            frame = frameOf(b, grey.width, grey.height)
+        } else frame = null
         if (seen) everSeen = true
         val y = v.height
         if (y != null) {
@@ -97,13 +124,18 @@ class RepSession(aspect: Float) {
         val box = v.box?.takeIf { seen }?.let { b -> doubleArrayOf(b[0] / grey.width, b[1] / grey.height, b[2] / grey.width, b[3] / grey.height) }
         val tracking = if (seen) Tracking.Weight else Tracking.None
         if (firstAt.isNaN()) firstAt = t
-        val hint = if (seen || t - firstAt < FIRST_LOOK_SEC) null else HINT
+        val hint = when {
+            tracker.disturbed -> MOVING_HINT
+            seen || t - firstAt < FIRST_LOOK_SEC -> null
+            else -> HINT
+        }
         if (!counting) {
             last = Output(0, signal(y), tracking, emptyList(), null, emptyList(), seen, hint, box, max(0.0, v.sure))
             return last
         }
         val out = ArrayList<LiveOut>()
         val set = live
+        if (set != null && moved) out += set.moved()
         if (set != null) out += set.height(t - beganAt, y)
         val fresh = ArrayList<RepMark>()
         for (r in v.reps) {
@@ -157,6 +189,44 @@ class RepSession(aspect: Float) {
         )
     }
 
+    /**
+     * The box the TV's cut frames while counting, in the camera buffer's 64×48 cells (x0, y0, x1, y1) like [weightBox]:
+     * from just under the plates (their lowest lately) to just above the hand holding the strap ([HandReach]; until it
+     * is found, [LiveCropTuning.REACH] plate widths above the plates), centred on the plates. Null when the weight is
+     * not followed.
+     */
+    fun frameBox(): DoubleArray? {
+        val f = frame ?: return null
+        if (rotation < 0 || last.weight == null) return null
+        val (w, h) = size
+        val (ax, ay) = LiveCrop.toBuffer(rotation, f[0] / w, f[1] / h)
+        val (bx, by) = LiveCrop.toBuffer(rotation, f[2] / w, f[3] / h)
+        return doubleArrayOf(
+            min(ax, bx) * WeightTuning.FLOW_W, min(ay, by) * WeightTuning.FLOW_H,
+            max(ax, bx) * WeightTuning.FLOW_W, max(ay, by) * WeightTuning.FLOW_H,
+        )
+    }
+
+    /** Where the hand's top is (upright pixels) when found, for the trace. */
+    val hand: Double? get() = handTop
+
+    /** The box the TV's cut frames (upright pixels), for the trace. */
+    val framed: DoubleArray? get() = frame
+
+    /** The box to frame (upright pixels) from the plates' box now [b] and lately, and the hand. */
+    private fun frameOf(b: DoubleArray, w: Int, h: Int): DoubleArray {
+        val pw = b[2] - b[0]
+        var bottom = b[3]; var top = b[1]
+        for ((_, x) in boxes) { bottom = max(bottom, x[3]); top = min(top, x[1]) }
+        val hand = handTop?.takeIf { it < top } ?: (top - LiveCropTuning.REACH * pw)
+        return doubleArrayOf(
+            max(0.0, b[0] - LiveCropTuning.BESIDE * pw),
+            max(0.0, hand - LiveCropTuning.ABOVE_HAND * pw),
+            min(w.toDouble(), b[2] + LiveCropTuning.BESIDE * pw),
+            min(h.toDouble(), bottom + LiveCropTuning.BELOW * pw),
+        )
+    }
+
     /** The hands the hand model found in the frame taken at [t]: only a ruler for centimetres now. */
     fun hands(t: Double, found: List<SeenHand>): Output {
         if (!counting || t < beganAt) return Output(last.count, last.signal, last.tracking, emptyList(), null, emptyList(), last.seen, last.hint, last.weight, last.sure)
@@ -169,12 +239,13 @@ class RepSession(aspect: Float) {
      * pixels), its width, how sure, the height's noise and the rise a rep needed (pixels), and each rep's rise.
      */
     fun facts(): String {
-        val c = tracker.chosen ?: return "\"plate\":null"
+        val c = tracker.chosen ?: return "\"plate\":null,\"voids\":${tracker.voids}"
         fun r(x: Double) = Math.round(x * 100) / 100.0
         val rises = c.counter.reps.joinToString(",") { r(it.rise).toString() }
         return "\"plate\":{\"found\":[${c.box.joinToString(",") { r(it).toString() }}],\"now\":[${c.now().joinToString(",") { r(it).toString() }}]," +
             "\"picture\":[${size.first},${size.second}],\"width\":${r(c.unit)},\"sure\":${r(c.q)},\"noise\":${r(c.counter.noise())}," +
-            "\"need\":${r(c.counter.need())},\"anchors\":${tracker.steady.count},\"rises\":[$rises]}"
+            "\"need\":${r(c.counter.need())},\"anchors\":${tracker.steady.count},\"rises\":[$rises],\"voids\":${tracker.voids}," +
+            "\"hand\":${handTop?.let { r(it) }}}"
     }
 
     fun begin(t: Double) {
@@ -197,6 +268,8 @@ class RepSession(aspect: Float) {
 
     companion object {
         const val HINT = "Can't see the weight: move the camera so the plates are in the picture"
+        /** While the camera itself moves (picked up, put down elsewhere): everything found is void until it stands still. */
+        const val MOVING_HINT = "The camera is moving: put it down where it sees the plates"
         /** Seen for this long before it is said to be seen… */
         const val SEEN_SEC = 0.2
         /** …and unseen for this long before it is said not to be (a hand passing in front is not news). */
