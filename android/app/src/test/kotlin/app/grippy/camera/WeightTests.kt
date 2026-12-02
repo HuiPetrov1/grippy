@@ -16,7 +16,7 @@ import kotlin.math.sin
  * so the picture's up-and-down runs along the buffer's x): a room that does not move, a dark plate on a strap
  * that does, and whatever else the test puts in.
  */
-private class Scene(seed: Int) {
+internal class Scene(seed: Int) {
     private val w = WeightTuning.FLOW_W
     private val h = WeightTuning.FLOW_H
     private val room = DoubleArray(w * h)
@@ -58,7 +58,7 @@ private class Scene(seed: Int) {
     }
 }
 
-private const val FPS = 30.0
+internal const val FPS = 30.0
 
 class WeightCounterTests {
     private fun run(seconds: Double, verticalIsX: Boolean = true, picture: (Double, Scene) -> ByteArray): RepCounter {

@@ -86,6 +86,10 @@ class CameraActivity : ComponentActivity() {
     private val handBusy = AtomicBoolean(false)
     @Volatile private var tracker: HandTracker? = null
     private var session: RepSession? = null
+    /** The set live on the person's TV (Fitboard), when the main phone sent a link and it is allowed. */
+    private lateinit var tv: TvStream
+    /** Screen rotation in degrees, for turning the picture upright by gravity ([Upright.rotation]). */
+    @Volatile private var displayDegrees = 0
     private var trace: SetTrace? = null
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
@@ -130,11 +134,13 @@ class CameraActivity : ComponentActivity() {
         analysisExecutor = Executors.newSingleThreadExecutor()
         handExecutor = Executors.newSingleThreadExecutor()
         tones = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull()
+        tv = TvStream(this)
         ui.byLink = intent.getBooleanExtra(BY_LINK, false)
         ui.front = CameraRole.frontCamera(this)
         CamHub.screenOpen.value = true
         getSystemService(NotificationManager::class.java)?.cancel(CameraLinkService.WAKE_ID)
         publish(CamState.Starting)
+        tv.start(ui.exercise)
         // Which way is down decides which way "up and down" runs in the camera's picture.
         runCatching {
             val sensors = getSystemService(SensorManager::class.java)
@@ -179,11 +185,13 @@ class CameraActivity : ComponentActivity() {
         display?.rotation?.let { rotation ->
             analysis?.targetRotation = rotation
             preview?.targetRotation = rotation
+            displayDegrees = rotation * 90
         }
     }
 
     override fun onDestroy() {
         CamHub.screenOpen.value = false
+        runCatching { tv.close() }
         runCatching { getSystemService(SensorManager::class.java)?.unregisterListener(gravity) }
         runCatching { provider?.unbindAll() }
         val executor = analysisExecutor
@@ -228,10 +236,13 @@ class CameraActivity : ComponentActivity() {
             val show = Preview.Builder().setResolutionSelector(fourByThree.build())
                 .apply { if (rate != null) setTargetFrameRate(Range(rate.lower, rate.upper)) }
                 .build().also { it.setSurfaceProvider(view.surfaceProvider) }
+            // For the TV's zoomed picture the camera looks at twice the pixels each way; the counting still reads
+            // 640×480 of them (every second pixel, see [shrink]), so it costs the counting only the conversion.
+            val size = if (tv.wanted) Size(1280, 960) else Size(640, 480)
             val look = ImageAnalysis.Builder()
                 .setResolutionSelector(
                     fourByThree.setResolutionStrategy(
-                        ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
+                        ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
                     ).build(),
                 )
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -253,6 +264,7 @@ class CameraActivity : ComponentActivity() {
             if (bound.isFailure) { Log.e(TAG, "bind failed", bound.exceptionOrNull()); fail("The camera would not open."); return@addListener }
             preview = used
             analysis = look
+            displayDegrees = (display?.rotation ?: 0) * 90
             bufferXAlongDeviceY = runCatching { cameras.getCameraInfo(chosen).getSensorRotationDegrees(Surface.ROTATION_0) % 180 != 0 }.getOrDefault(true)
             ui.problem = ""
             if (ui.state == CamState.Starting || ui.state == CamState.Failed) publish(CamState.Framing)
@@ -277,6 +289,7 @@ class CameraActivity : ComponentActivity() {
                 ui.byLink = true
                 ui.exercise = command.exercise
                 ui.last = null
+                tv.start(command.exercise)
                 // Which camera is this phone's own choice (Settings → Camera phone, or the switch button):
                 // the main phone's copy of that setting is ignored.
                 publish(if (ui.state == CamState.Counting) CamState.Counting else if (provider == null) CamState.Starting else CamState.Framing)
@@ -289,6 +302,11 @@ class CameraActivity : ComponentActivity() {
                 ScreenOff.soon(this)
             }
             CamCommand.Hello -> publish(ui.state)
+            is CamCommand.Tv -> {
+                CameraRole.setTvLink(this, command.url, command.key)
+                tv.linkChanged()
+            }
+            is CamCommand.Info -> tv.plan(command)
         }
     }
 
@@ -303,9 +321,10 @@ class CameraActivity : ComponentActivity() {
         countingFrom = now
         val exercise = ui.exercise
         val front = ui.front
+        tv.counting(exercise)
         analysisExecutor.execute {
             val upDownIsX = verticalIsX()
-            session?.begin(now, upDownIsX)
+            session?.begin(now, upDownIsX, uprightRotation(lastRotation))
             trace?.discard()
             trace = if (CameraRole.keepTraces(this)) {
                 SetTrace.open(this, exercise, hand, front, ui.aspect, upDownIsX, "[$gravityX,$gravityY,$gravityZ]", lastRotation)
@@ -326,8 +345,9 @@ class CameraActivity : ComponentActivity() {
         ending = true
         analysisExecutor.execute {
             val summary = session?.end() ?: return@execute
-            trace?.finish(summary); trace = null
+            trace?.finish(summary, session?.liveEnd?.second); trace = null
             CamHub.events.tryEmit(summary)
+            tv.ended(session?.liveEnd, summary.reps.size, summary.durationMs)
             runOnUiThread {
                 ui.last = summary
                 ui.count = summary.reps.size
@@ -347,6 +367,10 @@ class CameraActivity : ComponentActivity() {
     private fun seconds(): Double = (System.nanoTime() - startNanos) / 1e9
 
     @Volatile private var lastRotation = 90
+
+    /** Clockwise degrees that make the camera buffer upright by gravity (see [Upright.rotation]). */
+    private fun uprightRotation(cameraRotation: Int): Int =
+        Upright.rotation(cameraRotation, displayDegrees, ui.front, gravityX, gravityY, gravityZ)
 
     /**
      * Whether the camera buffer's x axis is the real up-and-down. From gravity when the phone stands on a
@@ -373,7 +397,7 @@ class CameraActivity : ComponentActivity() {
         val luma = runCatching { shrink(image) }.onFailure { Log.w(TAG, "shrink failed", it) }.getOrNull()
         val flow = if (luma != null) flowGrid() else null
         if (tracker != null && handBusy.compareAndSet(false, true)) {
-            val bitmap = runCatching { image.toBitmap() }.getOrNull()
+            val bitmap = runCatching { handPicture(image) }.getOrNull()
             val sent = bitmap != null && runCatching {
                 handExecutor.execute {
                     val hands = runCatching { tracker?.find(bitmap, rotation, (t * 1000).toLong()) }.getOrNull() ?: emptyList()
@@ -384,6 +408,9 @@ class CameraActivity : ComponentActivity() {
             }.isSuccess
             if (!sent) { bitmap?.recycle(); handBusy.set(false) }
         }
+        // The TV's picture is cut from this frame now (it is copied out; the rest happens on its own thread),
+        // framed by what the last frame showed.
+        runCatching { tv.frame(image, t, uprightRotation(rotation), upright, session?.weightTiles(), session?.weightBox()) }
         image.close()
         if (luma == null) return
         val reps = session ?: RepSession(upright).also { session = it }
@@ -391,7 +418,9 @@ class CameraActivity : ComponentActivity() {
         if (reps.counting) {
             trace?.picture(t - countingFrom, luma)
             if (flow != null) trace?.flow(t - countingFrom, flow)
+            trace?.heights(out.live)
         }
+        tv.live(out.live)
         frames++
         show(out, upright)
         if (flow != null && t - lastViewSentAt >= VIEW_EVERY_SEC && CamHub.listeners.value > 0) {
@@ -406,6 +435,7 @@ class CameraActivity : ComponentActivity() {
         val reps = session ?: return
         val out = reps.hands(t, hands)
         if (reps.counting && t >= countingFrom) trace?.hands(t - countingFrom, hands)
+        tv.live(out.live)
         handFrames++
         show(out, upright)
     }
@@ -418,6 +448,7 @@ class CameraActivity : ComponentActivity() {
             val handFps = Math.round(handFrames / (now - fpsFrom)).toInt()
             frames = 0; handFrames = 0; fpsFrom = now
             runOnUiThread { ui.fps = fps; ui.handFps = handFps }
+            tv.status(out.tracking, fps)
         }
         val front = ui.front
         val shown = out.hand?.points?.let { p -> if (front) FloatArray(p.size) { i -> if (i % 2 == 0) 1f - p[i] else p[i] } else p }
@@ -466,9 +497,20 @@ class CameraActivity : ComponentActivity() {
         ByteArray(WeightTuning.FLOW_DIM) { i -> if (flowCounts[i] == 0) 0 else (flowSums[i] / (flowCounts[i] * 256)).toByte() }
 
     /**
+     * The frame for the hand model. When the camera looks at more pixels for the TV, half of them each way: the
+     * model looks at a small picture anyway, and a smaller copy is quicker to make and to let go of.
+     */
+    private fun handPicture(image: ImageProxy): android.graphics.Bitmap {
+        val full = image.toBitmap()
+        if (image.width <= 800) return full
+        return android.graphics.Bitmap.createScaledBitmap(full, full.width / 2, full.height / 2, true).also { if (it !== full) full.recycle() }
+    }
+
+    /**
      * The frame as [RepFeatures.GRID_W]×[RepFeatures.GRID_H] brightness values, each the average of every
      * pixel in its block (like the counting lab's area shrink). Sampling a few pixels per block instead
-     * turns a small movement into flicker and keeps all of the sensor's noise.
+     * turns a small movement into flicker and keeps all of the sensor's noise. When the camera looks at more
+     * than 640×480 (for the TV's picture), every second pixel each way: as many per block as at 640×480.
      */
     private fun shrink(image: ImageProxy): ByteArray {
         val plane = image.planes[0]
@@ -485,13 +527,14 @@ class CameraActivity : ComponentActivity() {
         val fh = WeightTuning.FLOW_H
         val column = IntArray(w) { x -> x * gw / w }
         val flowColumn = IntArray(w) { x -> x * fw / w }
-        for (y in 0 until h) {
+        val skip = maxOf(1, w / 640)
+        for (y in 0 until h step skip) {
             buffer.position(y * stride)
             buffer.get(row, 0, minOf(w * step, buffer.remaining()))
             val base = (y * gh / h) * gw
             val flowBase = (y * fh / h) * fw
             var o = 0
-            for (x in 0 until w) {
+            for (x in 0 until w step skip) {
                 val r = row[o].toInt() and 0xFF
                 val g = row[o + 1].toInt() and 0xFF
                 val b = row[o + 2].toInt() and 0xFF
@@ -502,7 +545,7 @@ class CameraActivity : ComponentActivity() {
                 val flowCell = flowBase + flowColumn[x]
                 flowSums[flowCell] += grey
                 flowCounts[flowCell]++
-                o += step
+                o += step * skip
             }
         }
         buffer.rewind()

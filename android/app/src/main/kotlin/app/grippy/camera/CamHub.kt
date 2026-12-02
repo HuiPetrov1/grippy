@@ -63,4 +63,30 @@ object CameraRole {
     fun keepTraces(context: Context): Boolean = prefs(context).getBoolean(KEEP_CLIPS, true)
 
     fun setKeepTraces(context: Context, on: Boolean) = prefs(context).edit().putBoolean(KEEP_CLIPS, on).apply()
+
+    /**
+     * The person's Fitboard, as the main phone last sent it ([CamCommand.Tv]): address and write key. Null when
+     * none arrived (or the main phone has none any more).
+     */
+    fun tvLink(context: Context): Pair<String, String>? {
+        val p = prefs(context)
+        val url = p.getString(TV_URL, null)?.takeIf { it.isNotBlank() } ?: return null
+        val key = p.getString(TV_KEY, null)?.takeIf { it.isNotBlank() } ?: return null
+        return url to key
+    }
+
+    fun setTvLink(context: Context, url: String, key: String) {
+        val p = prefs(context).edit()
+        if (url.isBlank() || key.isBlank()) p.remove(TV_URL).remove(TV_KEY) else p.putString(TV_URL, url).putString(TV_KEY, key)
+        p.apply()
+    }
+
+    /** Show sets live on the TV (pictures included, only while a TV watches). On unless switched off. */
+    fun tvLive(context: Context): Boolean = prefs(context).getBoolean(TV_LIVE, true)
+
+    fun setTvLive(context: Context, on: Boolean) = prefs(context).edit().putBoolean(TV_LIVE, on).apply()
+
+    private const val TV_URL = "tvUrl"
+    private const val TV_KEY = "tvKey"
+    private const val TV_LIVE = "tvLive"
 }

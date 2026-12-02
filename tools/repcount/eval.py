@@ -6,7 +6,7 @@ usage:
   eval.py --expected      also (re)write expected/<clip>.json from the base variant
   eval.py --bin FILE.bin [aspect]   replay one phone trace (current v1 format) and print its reps
   eval.py --bin2 FILE.bin [aspect]  same for the v2 format (all hands; see read_phone_bin2)
-  eval.py --bin3 FILE.bin [aspect]  the current format (v3 and v4): pictures, hands and (v4) the 64x48 picture for
+  eval.py --bin3 FILE.bin [aspect]  the current format (v3, v4 and v5): pictures, hands and (v4) the 64x48 picture for
                                     the weight counter, as the phone counted them. Reads FILE.json next to it
                                     for which way is up. Add --old to leave the weight counter out.
 
@@ -157,7 +157,8 @@ def read_phone_bin2(path, aspect=0.75):
 def replay_phone_bin3(path, aspect=0.75, weight=True):
     """Phone trace v3 / v4 (SetTrace.kt), big-endian records in the order the phone's counter got them:
     kind 0 = picture: float64 t, 768 uint8; kind 1 = hands: float64 t (of the frame they were found in),
-    uint8 n, n x 42 float32; kind 2 (v4) = the picture for the weight counter: float64 t, 64 x 48 uint8.
+    uint8 n, n x 42 float32; kind 2 (v4) = the picture for the weight counter: float64 t, 64 x 48 uint8;
+    kind 3 (v5) = the weight's height sent to the TV: float64 t, float32 (skipped here).
     Replayed through push_picture / push_hands / push_flow exactly as on the phone."""
     data = open(path, "rb").read()
     meta = {}
@@ -180,6 +181,9 @@ def replay_phone_bin3(path, aspect=0.75, weight=True):
             if not weight:
                 continue
             out = rc.push_flow(t, grid)
+        elif kind == 3:
+            o += 4          # (v5) the weight's own height as sent to the TV: float32, not needed for counting
+            continue
         else:
             raise ValueError(f"unknown record {kind} at byte {o - 9}")
         reported_at += [t] * len(out.new_reps)

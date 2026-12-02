@@ -665,6 +665,16 @@ class RepCounter(private val aspect: Double, private var verticalIsX: Boolean = 
     /** How much each tile of the 64×48 picture belongs to the movement the weight counter follows (0…1), if any. */
     fun weightTiles(): DoubleArray? = weight.weights()
 
+    /** The last frame's tile speeds ([FlowField]), for following the weight's own height. Null before two frames. */
+    var flowSpeeds: DoubleArray? = null
+        private set
+
+    /** The weight counter follows its movement right now. */
+    val weightLocked: Boolean get() = weight.locked
+
+    /** The weight counter's reps, in its own words (when each was counted, how long its movement took). */
+    val weightReps: List<CountedRep> get() = weight.reps
+
     private fun newCounters() = listOf(
         SignalCounter(RepTuning.GRID_DIM, RepTuning.PICTURE_MIN_RANGE),
         SignalCounter(RepTuning.HAND_DIM, RepTuning.HAND_MIN_RANGE),
@@ -685,6 +695,7 @@ class RepCounter(private val aspect: Double, private var verticalIsX: Boolean = 
         tracks = HandTracks(aspect)
         flow = FlowField(verticalIsX)
         weight = WeightCounter()
+        flowSpeeds = null
         t0 = null; tLast = 0.0; lead = 0
         reps.clear(); reported = 0
     }
@@ -774,7 +785,9 @@ class RepCounter(private val aspect: Double, private var verticalIsX: Boolean = 
     /** One frame's 64×48 picture ([WeightTuning.FLOW_DIM] bytes, the camera buffer's orientation) for the weight counter. */
     fun pushFlow(t: Double, grid: ByteArray): Output {
         val ts = time(t)
-        flow.push(ts, grid)?.let { weight.push(ts, it) }
+        val speeds = flow.push(ts, grid)
+        flowSpeeds = speeds
+        speeds?.let { weight.push(ts, it) }
         val new = report()
         return Output(reported, signal(), new, Source.entries[lead])
     }

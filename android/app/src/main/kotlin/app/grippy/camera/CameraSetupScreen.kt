@@ -76,6 +76,7 @@ fun CameraSetupScreen(modifier: Modifier = Modifier) {
     var isCamera by remember { mutableStateOf(CameraRole.isCamera(context)) }
     var front by remember { mutableStateOf(CameraRole.frontCamera(context)) }
     var keep by remember { mutableStateOf(CameraRole.keepTraces(context)) }
+    var tvLive by remember { mutableStateOf(CameraRole.tvLive(context)) }
     // Bumped whenever the screen comes back, so the checklist re-reads what is allowed.
     var looked by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { looked++ }
@@ -205,6 +206,28 @@ fun CameraSetupScreen(modifier: Modifier = Modifier) {
                         }
                         Icon(Icons.Filled.ChevronRight, null, tint = c.text3)
                     }
+                }
+            }
+            val tvLink = remember(looked) { CameraRole.tvLink(context) }
+            OutlinedCard {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Show sets live on the TV", style = textStyle(15.5.sp, FontWeight.SemiBold, c.text))
+                        Text(
+                            when {
+                                tvLink == null -> "Your main phone sends its TV link the next time it wakes this camera (set it there: Settings → TV dashboard)."
+                                tvLive -> "While your TV dashboard is open, this camera sends it a zoomed live picture of your arm and the weight, " +
+                                    "with the reps and their numbers, straight to your own dashboard at ${tvLink.first.removePrefix("https://")}. " +
+                                    "No picture is sent while no TV watches, and nothing is kept."
+                                else -> "Off: no pictures and no numbers leave this phone for the TV."
+                            },
+                            style = textStyle(13.sp, FontWeight.Normal, c.text2),
+                        )
+                    }
+                    Switch(
+                        tvLive && tvLink != null, { tvLive = it; CameraRole.setTvLive(context, it) },
+                        enabled = tvLink != null, colors = SwitchDefaults.colors(checkedTrackColor = c.blue),
+                    )
                 }
             }
             PrimaryButton("Open the camera now", onClick = { CameraActivity.open(context, byLink = false) })

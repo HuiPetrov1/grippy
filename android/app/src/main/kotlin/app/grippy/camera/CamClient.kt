@@ -43,6 +43,8 @@ class CamClient(context: Context) {
     }
 
     private val app = context.applicationContext
+    /** The app, for whoever sends with this client and needs its settings (the TV link). */
+    val context: Context get() = app
     private val main = Handler(Looper.getMainLooper())
     private var manager: Manager? = null
     private var wanted = false

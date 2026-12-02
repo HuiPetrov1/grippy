@@ -36,7 +36,7 @@ https://github.com/Stevie-Ray/hangtime-grip-connect
 
 Android BLE transport: Nordic Semiconductor, BSD-3-Clause.
 DataStore's repackaged Protobuf: Google and contributors, BSD-3-Clause.
-AndroidX/Compose, Kotlin/kotlinx, ZXing, ZXing Android Embedded, Guava, and
+AndroidX/Compose, Kotlin/kotlinx, ZXing, ZXing Android Embedded, Guava, OkHttp, Okio and
 other Apache-licensed components are used under Apache License 2.0.
 The Gradle wrapper is also Apache-2.0. Test/build tools retain their own licenses
 and are downloaded separately; they are not relicensed by this repository.

@@ -17,7 +17,8 @@ changes merge cleanly.
   install the new APK. Settings has an Updates card.
 - No Google Play rating prompt and no support mail to the upstream maintainer.
 - CI runs the Android job only.
-- Frez-style tabs: **Home**, **Workout** (Get a Grip's routines), **Measure**, **History**.
+- Frez-style tabs: **Home**, **Workout** (the forearm workout as exercise cards; Get a Grip's routines
+  open from the bottom of it as "Scale routines"), **Measure**, **History**.
   Settings and Benchmarks open from Home. History is a swipeable month calendar of
   measurements, workouts and scheduled measurements (tap a day for its records, + Record,
   + Schedule), plus Analytics (activity, types, per-exercise trends). Get a Grip's own workout
@@ -50,8 +51,26 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
 - **What crosses between the phones:** the count, each rep's time, the hand as 21 points for
   a small preview, a movement signal, and about once a second a 64×48 brightness thumbnail with the
   followed area marked (the "camera view" on the main phone: with the back camera in use the camera
-  phone's own screen faces away, so this is how the framing is checked). No photos or video leave the
-  camera phone.
+  phone's own screen faces away, so this is how the framing is checked). The other way: the commands, and
+  for the TV the Fitboard link with its write key, each set's exercise, weight, arm and place, when a countdown
+  starts and what comes next (Bluetooth protocol 2, `CamProtocol.kt`). The key crosses only this link and is
+  kept on the camera phone until the main phone sends another (or none).
+- **What leaves the camera phone (the TV):** with a TV link from the main phone (Settings → TV dashboard there)
+  and "Show sets live on the TV" on (camera phone, Settings → Camera phone; on by default once a link has
+  arrived), the camera phone talks to the person's own Fitboard over a WebSocket while its camera is open
+  (`fitboard/FitboardLive.kt`; the protocol is Fitboard's `docs/live-protocol.md`): the set's phase, the
+  weight's own height 20–30 times a second, each rep's numbers and how close to failure the set is. **While a TV
+  watches, and only then, it also sends pictures:** about 14 a second, a zoomed cut of the camera's view around
+  the forearm, the hand, the strap and the weight (480×640 JPEG, under 40 KB), with a mark on the weight. They go
+  to that Fitboard and nowhere else; the phone keeps none of them. No other photos or video leave the camera
+  phone. With the switch off, or without a link, nothing goes to the TV at all.
+- **The TV's numbers** (`WeightHeight.kt`, `LiveSet.kt`, `Fatigue.kt`): the weight's height is followed on its
+  own, apart from the hand and the arm: it hangs, so it is the lowest part of what moves together; when the two
+  cannot be told apart (a very short strap) the hand and the weight are followed together. Per rep: the time up,
+  the time down, its range and lifting speed against the first 3 reps, and the range in centimetres only when
+  the hand model saw the hand steadily (the palm as a ruler, ±10 %). Closeness to failure follows
+  velocity-based training: the lifts' loss of speed (failure taken at half the first reps' speed), a shrinking
+  range, longer pauses, and a lift that stalls part way up (reported at once, mid-rep).
 - **How it counts, first choice — the weight:** the exercises this is used for have a weight hanging
   from a strap that goes up and down. Every frame is shrunk to 64×48 brightness values; for each of
   165 overlapping tiles the phone works out how far the tile's contents moved up or down since the frame
@@ -81,14 +100,25 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   picture and tints what is being followed green ("Following the weight"). The count appears after the
   3rd rep; sets of 1–2 reps are not counted. The main phone shows the camera's frame rate; below 20 a
   second, give it more light.
-- **Camera sessions:** Measure → "Camera session" keeps plans: exercises in order, each with a weight and
-  the arm order (drag to reorder). A session goes set by set: you tap **Start** when ready, tap the card
-  to finish the set, and the rest screen shows the rest time (counting up; nothing starts by itself), the
-  next set and **Resume** for a set finished by accident. The weight can be changed on the rest screen,
-  the countdown (tap it to start at once) and the counting card (tap the kg); it carries to the other arm
-  and is kept in the plan. Finishing a set goes straight to the rest screen; the camera's own tally
-  replaces the live count when it arrives. Each set is saved with its weight (correctable in the review). The
-  exercise drawings (`res/drawable-nodpi/exercise_*.webp`) were made for Grippy with an image model.
+- **The workout (Workout tab):** one big card per exercise: its drawing, the weight at the side with − and +
+  (tap the number for bigger steps), the arm with ‹ › arrows (the drawing turns over for the left arm), what
+  that arm did today or last time, and **Start**. Start counts that exercise from the arm shown, then the other
+  arm, then the cards below it; the first set counts down as soon as the camera is awake, every later one waits
+  for Start. **End session** on the rest screen stops whenever. + adds a card; ⋮ has History, Move up/down,
+  one arm only, Change exercise and Remove. Weights and arms are kept in the plan behind the cards (prefs
+  `grippy-rep-plans`; the workout is the plan whose id is under `workout`). On a phone that had camera plans
+  before, the plan with the most forearm exercises becomes the workout by itself: kept as it is when it is all
+  forearm work, otherwise copied with only its forearm exercises ("Forearms") and left untouched; forearm work
+  is a name with wrist, forearm, pronation, supination, radial, ulnar, rising, grip, finger or pinch in it
+  (`isForearm` in `RepPlan.kt`). Measure → "Workout" leads to the same tab.
+- **During a session:** the rest screen shows the rest time (counting up; nothing starts by itself), the last set
+  with **Resume** for a set finished by accident, and the next set as the same card (weight and arm can change
+  there). The weight can also be changed on the countdown (tap it to start at once) and the counting card (tap
+  the kg); it carries to the other arm and is kept for next time. Finishing a set goes straight to the rest
+  screen; the camera's own tally replaces the live count when it arrives. Each set is saved with its weight
+  (correctable in the review), and Save returns to the cards. The exercise drawings
+  (`res/drawable-nodpi/exercise_*.webp`) were made for Grippy with an image model; an exercise without one gets
+  a plain tile.
 - **Camera phone screen:** the back camera by default; with "Screen off after a set" allowed (device
   admin, lock only) the camera phone switches its screen off when the session ends.
 - **Tuning data:** with "Keep each set's measurements" on, the camera phone writes each set to

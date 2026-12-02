@@ -249,6 +249,7 @@ class RepRun(
         // The camera phone may be asleep and locked: keep asking until it says the camera is open.
         while (true) {
             if (client.link == CamClient.Link.Ready) client.send(CamCommand.Wake(frontCamera, sets.firstOrNull()?.let(title) ?: ""))
+            app.grippy.fitboard.LiveTv.wake(client, sets, title)
             val open = withTimeoutOrNull(WAKE_RETRY_MS) {
                 snapshotFlow { client.status?.state }.first { it == CamState.Framing || it == CamState.Counting }
             }
@@ -301,6 +302,7 @@ class RepRun(
         finishRequested = false
         skipCountdown = false
         if (client.link == CamClient.Link.Ready) client.send(CamCommand.Wake(front, title(sets[i])))
+        app.grippy.fitboard.LiveTv.countdown(client, sets, i, title, startAfter * 1000)
         stage = Stage.Countdown
         countdown@ for (s in startAfter downTo 1) {
             countdown = s
@@ -328,6 +330,7 @@ class RepRun(
         elapsed = (System.nanoTime() - from) / 1e9
         // On to the rest straight away with what arrived live; the camera's own count follows.
         if (client.link == CamClient.Link.Ready && !done.isCompleted) client.send(CamCommand.End)
+        app.grippy.fitboard.LiveTv.next(client, sets, maxOf(index, i + 1), title)
         val live = Result(sets[i], activeSeconds(marks.toList(), elapsed), elapsed, marks.toList(), signal.toList(), tracking, takenAt)
         results[i] = if (before == null) live else join(before, live)
         restFrom = SystemClock.elapsedRealtime()

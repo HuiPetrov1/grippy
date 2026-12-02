@@ -242,6 +242,11 @@ class CameraLinkService : Service() {
                     CameraActivity.open(this, byLink = true)
                 }
             }
+            is CamCommand.Tv -> {
+                // Kept on this phone, so the camera can reach the TV as soon as it opens next time too.
+                CameraRole.setTvLink(this, command.url, command.key)
+                CamHub.commands.trySend(command)
+            }
             else -> CamHub.commands.trySend(command)
         }
     }

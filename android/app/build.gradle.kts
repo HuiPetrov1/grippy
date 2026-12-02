@@ -238,6 +238,10 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
     implementation("com.google.mediapipe:tasks-vision:1.2.3")
+    // Grippy, camera phone: the live set to the person's Fitboard (TV) over a WebSocket. OkHttp (Apache-2.0):
+    // Android has no WebSocket client of its own. Tests talk to its MockWebServer.
+    implementation("com.squareup.okhttp3:okhttp:5.5.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.0")
 
     // Both encoding and camera decoding run locally using Apache-licensed ZXing.
     implementation(libs.zxing.core)

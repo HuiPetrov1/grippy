@@ -16,7 +16,8 @@ object CamLink {
     /** The camera phone notifies events here. */
     val EVENT: UUID = UUID.fromString("7e5f0003-6c1d-4b8e-9a37-677269707079")
     val CLIENT_CONFIG: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-    const val PROTOCOL = 1
+    /** 2: adds [CamCommand.Tv] and [CamCommand.Info]; every message of 1 is unchanged. */
+    const val PROTOCOL = 2
     /** Bytes of one hand in a [CamEvent.Frame]: 21 points, x and y, one byte each. */
     const val HAND_BYTES = 42
 }
@@ -38,6 +39,21 @@ sealed interface CamCommand {
     data object End : CamCommand
     /** Close the camera and let the screen sleep. */
     data object Sleep : CamCommand
+    /**
+     * The person's Fitboard (their TV dashboard): where the camera phone shows the set live. Only the main phone
+     * has the link (Settings → TV dashboard); it crosses only this Bluetooth link. An empty [url]: no TV.
+     */
+    data class Tv(val url: String, val key: String) : CamCommand
+    /**
+     * What the set is, for the TV: sent before each countdown ([countdownMs] > 0: counting begins in that many ms)
+     * and, with [countdownMs] 0, for what comes next while resting. An empty [exercise]: nothing comes next.
+     */
+    data class Info(
+        val exercise: String, val kg: Double?, val hand: Hand?,
+        /** 1-based place of the set in the session, and how many there are (0: not known). */
+        val index: Int, val of: Int,
+        val countdownMs: Int = 0,
+    ) : CamCommand
 }
 
 /** Camera phone → main phone. */
@@ -87,6 +103,9 @@ object CamCodec {
     private const val BEGIN = 0x03
     private const val END = 0x04
     private const val SLEEP = 0x05
+    private const val TV = 0x06
+    private const val INFO = 0x07
+    private const val MAX_LINK = 240
     private const val STATUS = 0x81
     private const val FRAME = 0x82
     private const val REP = 0x83
@@ -103,6 +122,19 @@ object CamCodec {
         is CamCommand.Begin -> byteArrayOf(BEGIN.toByte(), command.hand.ordinal.toByte())
         CamCommand.End -> byteArrayOf(END.toByte())
         CamCommand.Sleep -> byteArrayOf(SLEEP.toByte())
+        is CamCommand.Tv -> {
+            val url = text(command.url, MAX_LINK)
+            val key = text(command.key, MAX_LINK)
+            buffer(3 + url.size + key.size).put(TV.toByte()).put(url.size.toByte()).put(url).put(key.size.toByte()).put(key).array()
+        }
+        is CamCommand.Info -> {
+            val name = text(command.exercise)
+            buffer(15 + name.size).put(INFO.toByte()).put(name.size.toByte()).put(name)
+                .putInt(command.kg?.let { (it * 1000).toInt().coerceAtLeast(0) } ?: -1)
+                .put((command.hand?.ordinal ?: 255).toByte())
+                .putShort(command.index.coerceIn(0, 65_535).toShort()).putShort(command.of.coerceIn(0, 65_535).toShort())
+                .putInt(command.countdownMs.coerceAtLeast(0)).array()
+        }
     }
 
     fun decodeCommand(bytes: ByteArray): CamCommand? = runCatching {
@@ -117,6 +149,19 @@ object CamCodec {
             BEGIN -> CamCommand.Begin(Hand.entries[(b.get().toInt() and 0xFF).coerceAtMost(Hand.entries.lastIndex)])
             END -> CamCommand.End
             SLEEP -> CamCommand.Sleep
+            TV -> {
+                val url = ByteArray(b.get().toInt() and 0xFF).also { b.get(it) }
+                val key = ByteArray(b.get().toInt() and 0xFF).also { b.get(it) }
+                CamCommand.Tv(String(url, Charsets.UTF_8), String(key, Charsets.UTF_8))
+            }
+            INFO -> {
+                val name = ByteArray(b.get().toInt() and 0xFF).also { b.get(it) }
+                val grams = b.getInt()
+                val hand = (b.get().toInt() and 0xFF).let { if (it < Hand.entries.size) Hand.entries[it] else null }
+                val index = b.getShort().toInt() and 0xFFFF
+                val of = b.getShort().toInt() and 0xFFFF
+                CamCommand.Info(String(name, Charsets.UTF_8), if (grams < 0) null else grams / 1000.0, hand, index, of, b.getInt())
+            }
             else -> null
         }
     }.getOrNull()
@@ -199,10 +244,10 @@ object CamCodec {
 
     private fun buffer(size: Int): ByteBuffer = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
 
-    /** UTF-8, cut at a character boundary so it never exceeds [MAX_TEXT] bytes. */
-    private fun text(s: String): ByteArray {
+    /** UTF-8, cut at a character boundary so it never exceeds [max] bytes. */
+    private fun text(s: String, max: Int = MAX_TEXT): ByteArray {
         var cut = s
-        while (cut.toByteArray(Charsets.UTF_8).size > MAX_TEXT) cut = cut.dropLast(1)
+        while (cut.toByteArray(Charsets.UTF_8).size > max) cut = cut.dropLast(1)
         return cut.toByteArray(Charsets.UTF_8)
     }
 }
