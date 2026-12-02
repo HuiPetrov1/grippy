@@ -45,6 +45,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -93,8 +94,11 @@ internal fun RepSet.title(data: MeasureSnapshot): String =
 private fun RepSet.cameraTitle(data: MeasureSnapshot): String =
     listOfNotNull(title(data), weightKg?.let { kgText(it) }).joinToString(" · ")
 
+/** What the session is called on screen: "Workout" for the workout's cards. */
+private fun RepRun.screenTitle(): String = if (planId != null) "Workout" else planName ?: "Reps · camera"
+
 @Composable
-fun RepRunScreen(nav: MeasureNavigator, run: RepRun) {
+fun RepRunScreen(nav: MeasureNavigator, run: RepRun, route: MeasureRoute.Reps? = null) {
     val c = measureColors()
     val context = LocalContext.current
     val activity = LocalActivity.current
@@ -114,6 +118,7 @@ fun RepRunScreen(nav: MeasureNavigator, run: RepRun) {
         // Kept in the plan, so the next session starts with it.
         run.planId?.let { plans.changeWeight(it, set.exerciseId, old, kg) }
     }
+    fun switchArm(i: Int) = run.switchArm(i)
 
     DisposableEffect(client, run) {
         client.onEvent = run::receive
@@ -146,18 +151,24 @@ fun RepRunScreen(nav: MeasureNavigator, run: RepRun) {
         )
     }
     LaunchedEffect(run.stage) {
+        // Started from a card's Start: that tap was the Start of the first set.
+        if (route != null && route.startAtOnce && !route.startedAtOnce && run.stage == RepRun.Stage.Ready &&
+            run.results.isEmpty() && run.index == 0) {
+            route.startedAtOnce = true
+            run.start()
+        }
         if (run.stage == RepRun.Stage.Done) {
             if (run.results.isEmpty()) nav.pop() else nav.replaceTop(MeasureRoute.RepsReview(run))
         }
     }
 
     Column(Modifier.fillMaxSize().background(c.bg)) {
-        TopBar(title = run.planName ?: "Reps · camera", onBack = { confirmQuit = true })
+        TopBar(title = run.screenTitle(), onBack = { confirmQuit = true })
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             when (run.stage) {
-                RepRun.Stage.Connecting -> Finding(client.link)
-                RepRun.Stage.Waking -> WakingUp(run.wakingFor)
-                RepRun.Stage.Ready -> ReadyBetweenSets(run, data, ::changeWeight)
+                RepRun.Stage.Connecting -> Finding(client.link, run, data)
+                RepRun.Stage.Waking -> WakingUp(run.wakingFor, run, data)
+                RepRun.Stage.Ready -> ReadyBetweenSets(run, data, ::changeWeight, ::switchArm)
                 RepRun.Stage.Countdown -> RepCountdown(run, data, ::changeWeight)
                 RepRun.Stage.Counting -> CardStack(run, data, ::changeWeight)
                 RepRun.Stage.Finishing -> {
@@ -173,7 +184,7 @@ fun RepRunScreen(nav: MeasureNavigator, run: RepRun) {
             when (run.stage) {
                 RepRun.Stage.Ready -> {
                     if (run.allDone) PrimaryButton("Finish & review", onClick = { run.finishSession() })
-                    else PrimaryButton("Start", onClick = { run.start() })
+                    else StartBar(run)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         if (!run.allDone) {
                             TextButton(onClick = { run.skip() }) { Text("Skip this set", style = textStyle(14.sp, FontWeight.Medium, c.text2)) }
@@ -200,18 +211,23 @@ fun RepRunScreen(nav: MeasureNavigator, run: RepRun) {
     }
 }
 
-/** Screenshots only: the session screen's middle part for [run] as it stands, without a camera phone. */
+/** Screenshots only: the session screen for [run] as it stands, without a camera phone. */
 @Composable
 internal fun RepSessionPreview(run: RepRun, data: MeasureSnapshot) {
     val c = measureColors()
     Column(Modifier.fillMaxSize().background(c.bg)) {
-        TopBar(title = run.planName ?: "Reps · camera", onBack = {})
+        TopBar(title = run.screenTitle(), onBack = {})
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (run.stage == RepRun.Stage.Counting) CardStack(run, data) { _, _ -> } else ReadyBetweenSets(run, data) { _, _ -> }
+            when (run.stage) {
+                RepRun.Stage.Counting -> CardStack(run, data) { _, _ -> }
+                RepRun.Stage.Countdown -> RepCountdown(run, data) { _, _ -> }
+                RepRun.Stage.Waking -> WakingUp(0, run, data)
+                else -> ReadyBetweenSets(run, data, { i, kg -> run.setWeight(i, kg) }, { run.switchArm(it) })
+            }
         }
         if (run.stage == RepRun.Stage.Ready) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                PrimaryButton("Start", onClick = {})
+                if (run.allDone) PrimaryButton("Finish & review", onClick = {}) else StartBar(run)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = {}) { Text("Skip this set", style = textStyle(14.sp, FontWeight.Medium, c.text2)) }
                     TextButton(onClick = {}) { Text("End session", style = textStyle(14.sp, FontWeight.Medium, c.text2)) }
@@ -221,11 +237,40 @@ internal fun RepSessionPreview(run: RepRun, data: MeasureSnapshot) {
     }
 }
 
+/**
+ * Between sets, the next set's arm can be switched: the set takes the other arm, and the same exercise's
+ * set right after it (the other arm) takes this one, so the pair stays a pair.
+ */
+internal fun RepRun.switchArm(i: Int) {
+    val set = sets.getOrNull(i) ?: return
+    val other = if (set.hand == Hand.Left) Hand.Right else Hand.Left
+    val pair = sets.getOrNull(i + 1)
+    if (pair != null && pair.exerciseId == set.exerciseId && pair.exercise == set.exercise && pair.hand == other) {
+        sets[i + 1] = pair.copy(hand = set.hand)
+    }
+    sets[i] = set.copy(hand = other)
+}
+
+/** The big Start between sets: says which set it starts. */
+@Composable
+private fun StartBar(run: RepRun) {
+    val c = measureColors()
+    val next = run.set ?: return
+    Row(
+        Modifier.fillMaxWidth().height(58.dp).clip(CircleShape).background(c.blue).clickable(onClickLabel = "Start the set") { run.start() },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Start · ${next.hand.label} arm", style = textStyle(17.sp, FontWeight.SemiBold, Color.White))
+    }
+}
+
 /** The exercise's drawing on its dark tile (the art is drawn on that colour). */
 @Composable
 internal fun ExerciseArt(name: String, size: Dp, modifier: Modifier = Modifier) {
     val art = exerciseArt(name)
-    Box(modifier.size(size).clip(RoundedCornerShape(size / 5)).background(ArtTile), contentAlignment = Alignment.Center) {
+    Box(modifier.size(size).clip(RoundedCornerShape(size / 5)).background(ArtGround), contentAlignment = Alignment.Center) {
         if (art != null) {
             Image(painterResource(art), contentDescription = name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
@@ -234,92 +279,92 @@ internal fun ExerciseArt(name: String, size: Dp, modifier: Modifier = Modifier) 
     }
 }
 
-private val ArtTile = Color(0xFF1B1B20)
-
 private fun armLabel(hand: Hand) = "${hand.label} arm"
 
-/** Between sets: what was just done (can be resumed), how long the rest has been, and what is next. Nothing starts by itself. */
+/**
+ * Between sets: what was just done (can be resumed), the rest so far, and the next set as the same big
+ * card as on the Workout tab (weight and arm can change here). Nothing starts by itself.
+ */
 @Composable
-private fun ReadyBetweenSets(run: RepRun, data: MeasureSnapshot, onWeight: (Int, Double) -> Unit) {
+private fun ReadyBetweenSets(run: RepRun, data: MeasureSnapshot, onWeight: (Int, Double) -> Unit, onArm: (Int) -> Unit) {
     val c = measureColors()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         val last = run.lastDone?.let { i -> run.results[i]?.let { i to it } }
         if (last != null) {
             val (i, result) = last
-            OutlinedCard {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(30.dp).clip(CircleShape).background(RepGreen), contentAlignment = Alignment.Center) {
-                        Text("✓", style = textStyle(17.sp, FontWeight.Bold, Color.Black))
+            OutlinedCard(radius = 22.dp) {
+                Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(RepGreen), contentAlignment = Alignment.Center) {
+                        Text("✓", style = textStyle(18.sp, FontWeight.Bold, Color.Black))
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("${armLabel(result.set.hand)} done · ${result.reps} reps", style = textStyle(17.sp, FontWeight.SemiBold, c.text))
-                        Text(run.sets[i].title(data), style = textStyle(13.sp, FontWeight.Normal, c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${result.reps} reps", style = textStyle(18.sp, FontWeight.Bold, c.text))
+                        Text("${armLabel(result.set.hand)} · ${run.sets[i].title(data)}", style = textStyle(13.5.sp, FontWeight.Normal, c.text2),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { run.resume() }) {
-                        Text("↺ Resume", style = textStyle(14.sp, FontWeight.SemiBold, c.link))
+                        Text("↺ Resume", style = textStyle(15.sp, FontWeight.SemiBold, c.link))
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
         }
-        OutlinedCard {
-            Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (run.restFrom == 0L) {
-                    Text("Ready when you are", style = textStyle(22.sp, FontWeight.Bold, c.text))
-                    Spacer(Modifier.height(4.dp))
-                    Text("Tap Start when you're in position.", style = textStyle(14.sp, FontWeight.Normal, c.text2))
-                } else {
-                    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-                    LaunchedEffect(run.restFrom) { while (true) { now = SystemClock.elapsedRealtime(); delay(250) } }
-                    val rest = ((now - run.restFrom) / 1000).coerceAtLeast(0)
-                    Text("Rest", style = textStyle(17.sp, FontWeight.SemiBold, c.text2))
-                    Text("${rest / 60}:${"%02d".format(rest % 60)}", style = textStyle(76.sp, FontWeight.Bold, c.blue, (-2).sp))
-                    Text("Your pace: start whenever you're ready.", style = textStyle(13.sp, FontWeight.Normal, c.text3))
-                }
+        Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (run.restFrom == 0L) {
+                Text("Ready when you are", style = textStyle(24.sp, FontWeight.Bold, c.text, (-0.3).sp))
+                Spacer(Modifier.height(3.dp))
+                Text("Start when you're in position.", style = textStyle(15.sp, FontWeight.Normal, c.text2))
+            } else {
+                var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+                LaunchedEffect(run.restFrom) { while (true) { now = SystemClock.elapsedRealtime(); delay(250) } }
+                val rest = ((now - run.restFrom) / 1000).coerceAtLeast(0)
+                CapsHeader("Rest")
+                Text("${rest / 60}:${"%02d".format(rest % 60)}", style = textStyle(64.sp, FontWeight.Bold, c.blue, (-2).sp),
+                    modifier = Modifier.semantics { contentDescription = "Resting ${rest / 60} minutes ${rest % 60} seconds" })
             }
         }
-        Spacer(Modifier.height(12.dp))
         val next = run.set
         if (next == null) {
-            OutlinedCard {
-                Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            OutlinedCard(radius = 28.dp) {
+                Column(Modifier.fillMaxWidth().padding(20.dp)) {
                     Text("All sets done", style = textStyle(24.sp, FontWeight.Bold, c.text))
                     Spacer(Modifier.height(4.dp))
                     val total = run.results.values.sumOf { it.reps }
-                    Text("${run.results.size} sets · $total reps. Resume the last one, or finish and check the counts.",
-                        style = textStyle(14.sp, FontWeight.Normal, c.text2))
+                    Text("${run.results.size} sets · $total reps", style = textStyle(15.sp, FontWeight.Normal, c.text2))
                 }
             }
         } else {
-            OutlinedCard(onClick = { run.start() }, borderColor = c.blue.copy(alpha = .55f)) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Up next · Set ${run.index + 1} of ${run.sets.size}", style = textStyle(14.sp, FontWeight.SemiBold, c.link))
-                        Spacer(Modifier.height(4.dp))
-                        Text(armLabel(next.hand), style = textStyle(30.sp, FontWeight.Bold, c.text, (-0.5).sp))
-                        Text(next.title(data), style = textStyle(16.sp, FontWeight.Medium, c.text2))
-                        if (next.weightKg != null) {
-                            Spacer(Modifier.height(8.dp))
-                            WeightStepper(next.weightKg) { kg -> onWeight(run.index, kg) }
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    ExerciseArt(next.title(data), 104.dp)
-                }
-            }
-            val later = run.sets.drop(run.index + 1).take(3)
+            val i = run.index
+            val pair = run.sets.getOrNull(i + 1)?.takeIf { it.exerciseId == next.exerciseId && it.exercise == next.exercise }
+            ExerciseCard(
+                name = next.title(data),
+                kg = next.weightKg,
+                // Shown as the arm this set is for; the arrows swap it with the pair's other arm.
+                arms = if (next.hand == Hand.Left) Arms.LeftThenRight else Arms.RightThenLeft,
+                onWeight = { kg -> onWeight(i, kg) },
+                onArms = { onArm(i) },
+                header = "Up next · Set ${i + 1} of ${run.sets.size}",
+                note = if (pair != null) "Then ${armLabel(pair.hand).lowercase()}" else null,
+                highlighted = true,
+                heroHeight = 168.dp,
+            )
+            val later = run.sets.drop(i + 1).take(3)
             if (later.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
-                Text("Then", style = textStyle(13.sp, FontWeight.SemiBold, c.text3))
+                Spacer(Modifier.height(16.dp))
+                CapsHeader("Then", Modifier.padding(start = 4.dp))
                 later.forEach { s ->
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Dot(if (s.hand == Hand.Left) c.left else c.right, 7.dp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ExerciseArt(s.title(data), 40.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(s.title(data), style = textStyle(14.5.sp, FontWeight.Medium, c.text), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
                         Spacer(Modifier.width(8.dp))
-                        Text("${s.title(data)} · ${s.weightKg?.let { kgText(it) + " · " } ?: ""}${s.hand.label}",
-                            style = textStyle(14.sp, FontWeight.Normal, c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Dot(armColor(s.hand), 7.dp)
+                        Spacer(Modifier.width(5.dp))
+                        Text(listOfNotNull(s.hand.label, s.weightKg?.let { kgText(it) }).joinToString(" · "),
+                            style = textStyle(14.sp, FontWeight.Normal, c.text2), maxLines = 1)
                     }
                 }
             }
@@ -328,26 +373,50 @@ private fun ReadyBetweenSets(run: RepRun, data: MeasureSnapshot, onWeight: (Int,
     }
 }
 
+/** Counting down to the set: the drawing, which arm and weight, and the seconds. Tap anywhere to start now. */
 @Composable
 private fun RepCountdown(run: RepRun, data: MeasureSnapshot, onWeight: (Int, Double) -> Unit) {
     val c = measureColors()
     val set = run.sets.getOrNull(run.countingIndex) ?: return
-    Column(Modifier.fillMaxSize().clickable { run.startNow() }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(18.dp))
-        ExerciseArt(set.title(data), 120.dp)
-        Spacer(Modifier.height(12.dp))
-        Text(set.title(data), style = textStyle(20.sp, FontWeight.Bold, c.text), textAlign = TextAlign.Center)
-        Text(armLabel(set.hand), style = textStyle(16.sp, FontWeight.Medium, c.text2))
-        if (set.weightKg != null) {
-            Spacer(Modifier.height(8.dp))
-            WeightStepper(set.weightKg) { kg -> onWeight(run.countingIndex, kg) }
-        }
-        Text(if (run.countdown > 0) "${run.countdown}" else "…", style = textStyle(110.sp, FontWeight.Bold, c.text, (-4).sp))
-        Text("Counting starts in · tap to start now", style = textStyle(14.sp, FontWeight.Normal, c.text2))
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    // A short screen gives the drawing less room, never the number.
+    val hero = (maxHeight * 0.32f).coerceIn(120.dp, 260.dp)
+    val narrow = maxWidth < 360.dp
+    Column(Modifier.fillMaxSize().clickable(onClickLabel = "Start now") { run.startNow() }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(4.dp))
+        ExerciseHero(set.title(data), set.hand, Modifier.fillMaxWidth().height(hero), radius = 28.dp)
         Spacer(Modifier.height(14.dp))
-        SeenCard(run, Modifier.size(width = 96.dp, height = 128.dp))
-        Spacer(Modifier.height(8.dp))
-        TrackingPill(run.tracking, counting = false)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(set.title(data), style = textStyle(21.sp, FontWeight.Bold, c.text, (-0.3).sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                ArmChip(set.hand)
+            }
+            if (set.weightKg != null && !narrow) {
+                Spacer(Modifier.width(8.dp))
+                WeightStepper(set.weightKg) { kg -> onWeight(run.countingIndex, kg) }
+            }
+        }
+        if (set.weightKg != null && narrow) {
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth()) { WeightStepper(set.weightKg) { kg -> onWeight(run.countingIndex, kg) } }
+        }
+        Spacer(Modifier.weight(1f))
+        AnimatedContent(
+            targetState = run.countdown,
+            transitionSpec = { (scaleIn(spring(dampingRatio = 0.8f), initialScale = 0.85f) + fadeIn()) togetherWith fadeOut() },
+            label = "countdown",
+        ) { n ->
+            Text(if (n > 0) "$n" else "Go", style = textStyle(if (narrow) 96.sp else 120.sp, FontWeight.Bold, c.text, (-4).sp))
+        }
+        Text("Tap to start now", style = textStyle(15.sp, FontWeight.Medium, c.text2))
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            SeenCard(run, Modifier.size(width = 60.dp, height = 80.dp))
+            Spacer(Modifier.width(12.dp))
+            TrackingPill(run.tracking, counting = false)
+        }
+    }
     }
 }
 
@@ -390,20 +459,19 @@ private fun CountingCard(run: RepRun, set: RepSet, position: Int, next: RepSet?,
     }
     Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            ExerciseArt(set.title(data), 76.dp)
-            Spacer(Modifier.width(12.dp))
+            ExerciseHero(set.title(data), set.hand, Modifier.size(92.dp), radius = 18.dp)
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
+                Text("Set ${position + 1} of ${run.sets.size}", style = textStyle(13.5.sp, FontWeight.SemiBold, c.link))
                 Text(set.title(data), style = textStyle(19.sp, FontWeight.Bold, c.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    ArmChip(set.hand)
                     if (set.weightKg != null) {
-                        WeightChip(set.weightKg) { editWeight = true }
                         Spacer(Modifier.width(8.dp))
+                        WeightChip(set.weightKg) { editWeight = true }
                     }
-                    Text(armLabel(set.hand), style = textStyle(15.sp, FontWeight.Medium, c.text2))
                 }
-                Spacer(Modifier.height(5.dp))
-                Text("Set ${position + 1} of ${run.sets.size}", style = textStyle(12.5.sp, FontWeight.SemiBold, Color.White),
-                    modifier = Modifier.clip(CircleShape).background(c.blue).padding(horizontal = 10.dp, vertical = 3.dp))
             }
         }
         Spacer(Modifier.weight(1f))
@@ -450,12 +518,33 @@ private fun CountingCard(run: RepRun, set: RepSet, position: Int, next: RepSet?,
     }
 }
 
+/** While the camera is being found or woken: what comes first, so the wait has something to look at. */
 @Composable
-private fun Finding(link: CamClient.Link) {
+private fun FirstUp(run: RepRun, data: MeasureSnapshot) {
     val c = measureColors()
-    Spacer(Modifier.height(80.dp))
-    CircularProgressIndicator(color = c.blue, strokeWidth = 4.dp, modifier = Modifier.size(46.dp))
-    Spacer(Modifier.height(23.dp))
+    val set = run.set ?: run.sets.firstOrNull() ?: return
+    Spacer(Modifier.height(4.dp))
+    ExerciseHero(set.title(data), set.hand, Modifier.fillMaxWidth().height(180.dp), radius = 28.dp)
+    Spacer(Modifier.height(12.dp))
+    Text(set.title(data), style = textStyle(20.sp, FontWeight.Bold, c.text), textAlign = TextAlign.Center)
+    Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        ArmChip(set.hand)
+        set.weightKg?.let {
+            Spacer(Modifier.width(8.dp))
+            Text(kgText(it), style = textStyle(14.sp, FontWeight.SemiBold, c.text),
+                modifier = Modifier.clip(CircleShape).background(c.raised).padding(horizontal = 11.dp, vertical = 5.dp))
+        }
+    }
+}
+
+@Composable
+private fun Finding(link: CamClient.Link, run: RepRun, data: MeasureSnapshot) {
+    val c = measureColors()
+    FirstUp(run, data)
+    Spacer(Modifier.height(36.dp))
+    CircularProgressIndicator(color = c.blue, strokeWidth = 4.dp, modifier = Modifier.size(40.dp))
+    Spacer(Modifier.height(18.dp))
     Text(link.label, style = textStyle(18.sp, FontWeight.SemiBold, c.text), textAlign = TextAlign.Center)
     Spacer(Modifier.height(10.dp))
     Text(
@@ -466,11 +555,12 @@ private fun Finding(link: CamClient.Link) {
 }
 
 @Composable
-private fun WakingUp(seconds: Int) {
+private fun WakingUp(seconds: Int, run: RepRun, data: MeasureSnapshot) {
     val c = measureColors()
-    Spacer(Modifier.height(80.dp))
-    CircularProgressIndicator(color = c.blue, strokeWidth = 4.dp, modifier = Modifier.size(46.dp))
-    Spacer(Modifier.height(23.dp))
+    FirstUp(run, data)
+    Spacer(Modifier.height(36.dp))
+    CircularProgressIndicator(color = c.blue, strokeWidth = 4.dp, modifier = Modifier.size(40.dp))
+    Spacer(Modifier.height(18.dp))
     Text("Waking the camera…", style = textStyle(18.sp, FontWeight.SemiBold, c.text), textAlign = TextAlign.Center)
     if (seconds >= 8) {
         Spacer(Modifier.height(10.dp))
@@ -598,23 +688,24 @@ fun RepReviewScreen(nav: MeasureNavigator, run: RepRun) {
     Column(Modifier.fillMaxSize().background(c.bg).imePadding()) {
         TopBar("Result", onBack = { confirmDiscard = true })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Text(run.planName ?: "Reps", style = textStyle(23.sp, FontWeight.Bold, c.text))
+            Text(if (run.planId != null) "Workout" else run.planName ?: "Reps", style = textStyle(26.sp, FontWeight.Bold, c.text, (-0.5).sp))
             Text("${longDate(run.startedAt)} · ${done.size} sets · ${done.sumOf { it.reps }} reps", style = textStyle(13.sp, FontWeight.Normal, c.text2))
             Spacer(Modifier.height(15.dp))
             done.forEach { result ->
                 val set = result.set
                 val color = if (set.hand == Hand.Left) c.left else c.right
-                OutlinedCard {
-                    Column(Modifier.padding(13.dp)) {
+                OutlinedCard(radius = 24.dp) {
+                    Column(Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            ExerciseArt(set.title(data), 48.dp)
-                            Spacer(Modifier.width(10.dp))
+                            ExerciseHero(set.title(data), set.hand, Modifier.size(60.dp), radius = 14.dp)
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(set.title(data), style = textStyle(15.sp, FontWeight.SemiBold, c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(set.title(data), style = textStyle(15.5.sp, FontWeight.SemiBold, c.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.height(5.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Dot(color, 7.dp)
+                                    Dot(color, 8.dp)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("${set.hand.label} arm", style = textStyle(13.sp, FontWeight.Medium, c.text2))
+                                    Text(set.hand.label, style = textStyle(13.5.sp, FontWeight.Medium, c.text2))
                                     result.weightKg?.let { kg ->
                                         Spacer(Modifier.width(8.dp))
                                         WeightChip(kg) { editing = result }
@@ -662,7 +753,8 @@ fun RepReviewScreen(nav: MeasureNavigator, run: RepRun) {
                     }
                     store.save(rows)
                     val exercises = rows.map { it.exerciseId }.distinct()
-                    if (exercises.size == 1) nav.showExercise(exercises.single()) else nav.closeRun()
+                    // The workout goes back to its cards (they show today's sets); a lone count to its exercise.
+                    if (run.planId == null && exercises.size == 1) nav.showExercise(exercises.single()) else nav.closeRun()
                 }
             })
             TextButton(onClick = { confirmDiscard = true }, modifier = Modifier.fillMaxWidth()) {
@@ -682,10 +774,10 @@ fun RepReviewScreen(nav: MeasureNavigator, run: RepRun) {
 }
 
 @Composable
-private fun Stepper(sign: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun Stepper(sign: String, label: String, enabled: Boolean, size: Dp = 34.dp, onClick: () -> Unit) {
     val c = measureColors()
     Box(
-        Modifier.size(34.dp).clip(CircleShape).background(c.raised).clickable(enabled = enabled, onClick = onClick)
+        Modifier.size(size).clip(CircleShape).background(c.raised).clickable(enabled = enabled, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
@@ -700,24 +792,24 @@ private const val KG_STEP = 0.5
 internal fun WeightStepper(kg: Double, onChange: (Double) -> Unit) {
     val c = measureColors()
     Row(Modifier.clip(CircleShape).background(c.raised), verticalAlignment = Alignment.CenterVertically) {
-        Stepper("−", "Lighter", enabled = kg > 0) { onChange((kg - KG_STEP).coerceAtLeast(0.0)) }
-        Text(kgText(kg), style = textStyle(16.sp, FontWeight.SemiBold, c.text), textAlign = TextAlign.Center, modifier = Modifier.width(66.dp))
-        Stepper("+", "Heavier", enabled = true) { onChange(kg + KG_STEP) }
+        Stepper("−", "Lighter", enabled = kg > 0, size = 46.dp) { onChange((kg - KG_STEP).coerceAtLeast(0.0)) }
+        Text(kgText(kg), style = textStyle(17.sp, FontWeight.Bold, c.text), textAlign = TextAlign.Center, modifier = Modifier.width(64.dp))
+        Stepper("+", "Heavier", enabled = true, size = 46.dp) { onChange(kg + KG_STEP) }
     }
 }
 
 /** The weight as a chip that opens [WeightDialog]. */
 @Composable
-private fun WeightChip(kg: Double, onClick: () -> Unit) {
+internal fun WeightChip(kg: Double, onClick: () -> Unit) {
     val c = measureColors()
-    Text("${kgText(kg)} ✎", style = textStyle(15.sp, FontWeight.SemiBold, c.link),
+    Text("${kgText(kg)} ✎", style = textStyle(14.sp, FontWeight.SemiBold, c.link),
         modifier = Modifier.clip(CircleShape).background(c.raised).clickable(onClick = onClick)
             .semantics { contentDescription = "Weight ${kgText(kg)}, tap to change" }
-            .padding(horizontal = 10.dp, vertical = 4.dp))
+            .padding(horizontal = 11.dp, vertical = 5.dp))
 }
 
 @Composable
-private fun WeightDialog(kg: Double, onDone: (Double) -> Unit, onDismiss: () -> Unit, note: String? = null) {
+internal fun WeightDialog(kg: Double, onDone: (Double) -> Unit, onDismiss: () -> Unit, note: String? = null) {
     val c = measureColors()
     var value by remember { mutableStateOf(kg) }
     AlertDialog(

@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import kotlinx.coroutines.cancel
@@ -170,6 +171,17 @@ class ScreenshotTest(private val theme: String) {
 
     @Test fun workoutTab() { tabTap("Workout"); shoot("02-workout-tab") }
 
+    @Test fun routines() { openRoutines(); shoot("02b-routines") }
+
+    /** Upstream's routines open from the bottom of the Workout tab. */
+    private fun openRoutines() {
+        tabTap("Workout")
+        // Clicked by its action: scrolled just into view, the row sits under the floating tab bar.
+        compose.onNode(hasText("Scale routines") and hasClickAction())
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        settle()
+    }
+
     @Test fun history() { tabTap("History"); shoot("03-history") }
 
     @Test fun historyDay() { tabTap("History"); tap("supinated front raise"); shoot("03b-history-day") }
@@ -261,12 +273,11 @@ class ScreenshotTest(private val theme: String) {
         shoot("17c-reps-connecting")
     }
 
-    @Test fun cameraSessions() {
+    /** Measure's way into the workout goes to the Workout tab, not to a screen of its own. */
+    @Test fun measureOpensTheWorkout() {
         openStartSheet()
-        tap("Camera session")
-        shoot("18a-camera-sessions")
-        tap("Edit")
-        shoot("18b-session-plan")
+        tap("Your forearm exercises")
+        shoot("18-workout-from-measure")
     }
 
     @Test fun cameraSetup() {
@@ -327,7 +338,7 @@ class ScreenshotTest(private val theme: String) {
         shoot("05-settings")
     }
 
-    @Test fun routineOverview() { tabTap("Workout"); tap("min"); shoot("06-routine-overview") }
+    @Test fun routineOverview() { openRoutines(); tap("min"); shoot("06-routine-overview") }
 
     @Test fun liveGauge() {
         tap("Live Data")
@@ -336,14 +347,14 @@ class ScreenshotTest(private val theme: String) {
     }
 
     @Test fun workout() {
-        tabTap("Workout")
+        openRoutines()
         tap("Start without a gauge")
         Thread.sleep(1_000)
         shoot("08-workout")
     }
 
     @Test fun workoutWithGauge() {
-        tabTap("Workout")
+        openRoutines()
         tap("Connect and start")
         Thread.sleep(4_000) // mock gauge connects, tares and the first pull starts
         shoot("09-workout-gauge")

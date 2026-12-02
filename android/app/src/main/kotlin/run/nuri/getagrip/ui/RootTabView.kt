@@ -111,6 +111,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import app.grippy.measure.HomeScreen
@@ -179,6 +181,8 @@ internal const val BENCHMARK_PULSE_BEATS = 3
 @Composable
 fun RootTabView() {
     var current by rememberSaveable { mutableStateOf(Tab.Home) }
+    // Grippy: the Workout tab shows the exercise cards; upstream's routines open from there.
+    var routines by rememberSaveable { mutableStateOf(false) }
     val tabState = rememberSaveableStateHolder()
     val palette = LocalGripPalette.current
     val templates = LocalTemplateStore.current
@@ -200,6 +204,7 @@ fun RootTabView() {
     LaunchedEffect(templates.pendingImport, templates.pendingImportError) {
         if (templates.pendingImport != null || templates.pendingImportError != null) {
             current = Tab.Workout
+            routines = true
         }
     }
 
@@ -362,6 +367,14 @@ fun RootTabView() {
     // Grippy: the Measure section's routes, and Home's Settings / Benchmarks, cover the tabs.
     val measureNav: MeasureNavigator = viewModel()
     var homePage by rememberSaveable { mutableStateOf<HomePage?>(null) }
+    LaunchedEffect(measureNav.openWorkout) {
+        if (measureNav.openWorkout) {
+            measureNav.openWorkout = false
+            homePage = null
+            routines = false
+            current = Tab.Workout
+        }
+    }
     if (measureNav.top != null) {
         Box(Modifier.fillMaxSize().background(measureColors().bg)) { MeasureRouteHost(measureNav) }
         MeasureSheets(measureNav, onLiveData = { liveGauge = true })
@@ -388,7 +401,7 @@ fun RootTabView() {
 
     Scaffold(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        bottomBar = { GrippyTabBar(current) { current = it } },
+        bottomBar = { GrippyTabBar(current) { current = it; routines = false } },
     ) { padding ->
         // Only top/sides constrain the viewport: a bottom inset clipped scrolling cards along a
         // rectangle above the floating bar.
@@ -407,7 +420,7 @@ fun RootTabView() {
                     onBenchmarks = { homePage = HomePage.Benchmarks },
                     onLiveData = { liveGauge = true },
                 )
-                Tab.Workout -> TodayScreen(
+                Tab.Workout -> if (!routines) app.grippy.measure.WorkoutScreen(measureNav, onRoutines = { routines = true }) else RoutinesPage(onBack = { routines = false }) { TodayScreen(
                     onStart = { template, timerOnly ->
                         // Written on START: at 19:00 the question is which one you are in the middle of.
                         val started = workouts.start(template) { sessionScope ->
@@ -437,7 +450,7 @@ fun RootTabView() {
                     // The two presentations Today cannot see (both hosted here, Today composed beneath), so the
                     // guard has to be told.
                     canPresentImport = !loggingSession,
-                )
+                ) }
                 Tab.Measure -> MeasureTabScreen(measureNav, onLiveData = { liveGauge = true })
                 Tab.History -> app.grippy.measure.GrippyHistoryScreen(measureNav, onWorkoutLog = { homePage = HomePage.WorkoutLog })
             }
@@ -491,3 +504,16 @@ private fun GrippyTabBar(current: Tab, onSelect: (Tab) -> Unit) {
     }
 }
 
+/// Grippy: upstream's routines, opened from the Workout tab's cards, with a way back to them.
+@Composable
+private fun RoutinesPage(onBack: () -> Unit, content: @Composable () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(49.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(4.dp))
+            app.grippy.measure.BackButton(onBack)
+            Text("Workout", style = textStyle(16.sp, FontWeight.Medium, measureColors().link))
+        }
+        Box(Modifier.weight(1f)) { content() }
+    }
+}

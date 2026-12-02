@@ -65,8 +65,8 @@ class RoutineOverviewNavigationTests {
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.runOnIdle { application.templates.routines.any { it.id == template.id } }
         }
-        // Grippy: the app opens on Home; routines live on the Workout tab.
-        tab("Workout").performClick()
+        // Grippy: the app opens on Home; routines open from the Workout tab's "Scale routines".
+        openRoutines()
         compose.onNodeWithTag("today.routineOverview").assertIsDisplayed()
     }
 
@@ -128,7 +128,7 @@ class RoutineOverviewNavigationTests {
         tab("History").assertIsSelected()
         compose.onNodeWithTag("today.routineOverview").assertDoesNotExist()
 
-        tab("Workout").performClick()
+        openRoutines()
         compose.onNodeWithContentDescription(
             "Log a climb or hangs without the gauge",
         ).performScrollTo().performClick()
@@ -139,6 +139,18 @@ class RoutineOverviewNavigationTests {
         compose.onNodeWithTag("today.routineOverview").assertExists()
         assertEquals(0, runBlocking { application.database.logs().all() }.size,
             "Cancelling the Log action must not create a session")
+    }
+
+    /** Grippy: the Workout tab shows the exercise cards; the routines are its "Scale routines" row. */
+    private fun openRoutines() {
+        tab("Workout").performClick()
+        // The cards (and the row under them) appear once the workout is made, on first launch.
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodes(hasText("Scale routines") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("Scale routines") and hasClickAction())
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.waitForIdle()
     }
 
     private fun tab(label: String): SemanticsNodeInteraction = compose.onNode(

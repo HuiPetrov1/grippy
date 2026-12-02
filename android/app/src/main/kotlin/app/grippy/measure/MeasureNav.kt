@@ -41,12 +41,15 @@ sealed interface MeasureRoute {
     data class Result(val sessionId: String) : MeasureRoute
     class Run(val run: MeasureRun) : MeasureRoute
     class Review(val run: MeasureRun) : MeasureRoute
-    /** Counting reps with the camera phone, and then looking at what it counted. */
-    class Reps(val run: RepRun) : MeasureRoute
+    /**
+     * Counting reps with the camera phone, and then looking at what it counted. [startAtOnce]: started
+     * from a workout card's Start, so the first set counts down as soon as the camera is awake.
+     */
+    class Reps(val run: RepRun, val startAtOnce: Boolean = false) : MeasureRoute {
+        /** The first set was started for the person already (once only, a rotation included). */
+        var startedAtOnce = false
+    }
     class RepsReview(val run: RepRun) : MeasureRoute
-    /** Camera session plans, and one plan's editor. */
-    data object Plans : MeasureRoute
-    data class PlanEdit(val id: Long) : MeasureRoute
 }
 
 /** Seconds from tapping Start to counting in a planned session: enough to get the hand in place. */
@@ -59,6 +62,8 @@ class MeasureNavigator : ViewModel() {
     var startSheet by mutableStateOf<StartContext?>(null)
     /** "Select hand to measure", with the type chosen. */
     var handSheet by mutableStateOf<StartContext?>(null)
+    /** Asked from Measure: go to the Workout tab (the tabs read and clear it). */
+    var openWorkout by mutableStateOf(false)
 
     val top: MeasureRoute? get() = stack.lastOrNull()
 
@@ -85,11 +90,18 @@ class MeasureNavigator : ViewModel() {
         )
     }
 
-    /** A planned camera session: its sets in order, each started by the person. */
-    fun beginPlan(plan: SessionPlan, sets: List<RepSet>) {
+    /** A planned camera session: its sets in order, each started by the person ([startAtOnce]: the first by this tap). */
+    fun beginPlan(plan: SessionPlan, sets: List<RepSet>, startAtOnce: Boolean = false) {
         handSheet = null
         startSheet = null
-        if (sets.isNotEmpty()) push(MeasureRoute.Reps(RepRun(sets, PLAN_START_AFTER, planName = plan.name, planId = plan.id)))
+        if (sets.isNotEmpty()) push(MeasureRoute.Reps(RepRun(sets, PLAN_START_AFTER, planName = plan.name, planId = plan.id), startAtOnce))
+    }
+
+    /** The workout lives on the Workout tab: Measure's way in leads there. */
+    fun showWorkout() {
+        handSheet = null
+        startSheet = null
+        openWorkout = true
     }
 
     /** Off the counting screens, back to where the session was started from. */
