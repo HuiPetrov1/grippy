@@ -26,5 +26,7 @@ project.local.yml
 *.aab
 *.ipa
 *.iml
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
 .codex/

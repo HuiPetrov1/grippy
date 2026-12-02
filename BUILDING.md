@@ -162,6 +162,22 @@ by default, append to the application id and override the launcher label:
 
 The suffixed app is a separate install with its own data; it never upgrades the real one.
 
+### Claude Code cloud sessions
+
+Cloud sessions (claude.ai/code) come with OpenJDK 21 and Gradle but no Android SDK.
+`scripts/cloud-setup.sh` installs the SDK that CI uses into `/opt/android-sdk`. The
+`.claude/settings.json` SessionStart hook runs it in cloud sessions only and writes
+`android/local.properties`. Set up the cloud environment once:
+
+- **Network access:** Limited, with **Allow package managers** checked, and
+  `dl.google.com` under **Allowed domains**.
+- **Setup script:** paste the contents of `scripts/cloud-setup.sh`. That run is
+  snapshotted, so later sessions start with the SDK installed.
+- **Environment variables:** `BASH_DEFAULT_TIMEOUT_MS=600000`, so a Gradle build
+  isn't cut off at the default two minutes.
+
+Only the JVM tests and APK builds work there. No emulator or phone is attached.
+
 ## Tests
 
 ```sh
