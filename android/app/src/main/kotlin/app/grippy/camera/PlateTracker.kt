@@ -115,11 +115,20 @@ object PlateTuning {
     const val MOVED_BOOST = 2.0
     const val MOVED_GREY = 20.0
     /**
-     * A blob whose box is this share of the picture's width on average (the square root of its area) gets full marks
-     * for size; a smaller one (size ÷ this)²: the plates are the biggest compact dark thing near the floor (a block, a
-     * shoe, a gripper are smaller)…
+     * A blob this share of the picture's width across gets full marks for size; a narrower one (width ÷ this)²: the
+     * plates are the widest compact dark thing near the floor (a block, a shoe, a gripper are smaller). By its width,
+     * not its area: plates seen from the floor are a thin stack (the real ones 150 × 25 px of 1280 × 960, an area's
+     * worth of "small")…
      */
     const val FULL_SIZE = 0.08
+    /**
+     * Plates seen from the side are wider than tall. A blob at least this many times as wide as tall gets full marks
+     * for its shape; one as tall as wide or taller [TALL_SCORE], in between a line. On the second real session's 18
+     * stills the best-looking thing was the black table leg, a knee or the person's hair in all but two; with this,
+     * the plates in 11 of the 15 that show them (else a piece of the bed's black frame between the shins).
+     */
+    const val FLAT_FROM = 1.5
+    const val TALL_SCORE = 0.4
     /**
      * …and up to this much more for being up to twice that (on the old app's pictures of the real room the worn grey
      * plates were less dark than a wooden block beside them, but twice its size).
@@ -486,13 +495,15 @@ object PlateFinder {
                 val darkness = dark / n
                 val low = PlateTuning.LOW_MIN + (1 - PlateTuning.LOW_MIN) *
                     (((by1 + 1).toDouble() / h - PlateTuning.LOW_FROM) / (1 - PlateTuning.LOW_FROM)).coerceIn(0.0, 1.0)
-                val across = sqrt((bw * bh).toDouble()) / (PlateTuning.FULL_SIZE * w)
+                val across = bw / (PlateTuning.FULL_SIZE * w)
                 val size = min(1.0, across).let { it * it } * (1 + PlateTuning.BIG * (across - 1).coerceIn(0.0, 1.0))
+                val wide = bw.toDouble() / bh
+                val shape = PlateTuning.TALL_SCORE + (1 - PlateTuning.TALL_SCORE) * ((wide - 1) / (PlateTuning.FLAT_FROM - 1)).coerceIn(0.0, 1.0)
                 // A piece of something bigger and taller that is no plate's shape (a trouser leg, at a looser darkness).
                 val k = loose[pix[0]]
                 val part = k >= 0 && !looseShaped[k] && looseArea[k] > PlateTuning.PART * bw * bh
                 val side = bx0 == 0 || bx1 == w - 1
-                val score = darkness * fill * low * size * (if (part) PlateTuning.PART_SCORE else 1.0) * (if (side) PlateTuning.SIDE_SCORE else 1.0)
+                val score = darkness * fill * low * size * shape * (if (part) PlateTuning.PART_SCORE else 1.0) * (if (side) PlateTuning.SIDE_SCORE else 1.0)
                 found += PlateCandidate(
                     bx0 * block, by0 * block, (bx1 + 1) * block, (by1 + 1) * block, score, darkness, fill, intArrayOf(bx0, by0, bx1, by1),
                     low, size, part, side, level,

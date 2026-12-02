@@ -234,12 +234,14 @@ class PlateSecondSessionTests {
     }
 
     @Test
-    fun withoutATapANoddingHeadCanStillBeTaken() {
-        // What tapping is for: left to itself, nothing tells a head nodding in a rhythm from plates lifted in one.
+    fun aNoddingHeadIsNotTheWeightWithoutATapEither() {
+        // Taller than wide, as heads, knees and table legs are: it does not look enough like plates for its nodding to
+        // make it the weight ([PlateTuning.TALL_SCORE]). The plates, flat on the rug, keep the box.
         val room = FarRoom()
         val head = room.headBox[2] - room.headBox[0]
         val r = run(room, 12.0, knee = { 0.0 }, plates = { 0.0 }, nod = { t -> lifts(t, 6, 5.0, 0.6, 0.33 * head, down = 0.3) })
-        assertTrue("the head's nods were counted: ${r.counts.size}", r.counts.isNotEmpty())
+        assertEquals("reps counted at ${r.counts}", 0, r.counts.size)
+        assertTrue("the box stays on the plates", r.views.filter { it.first >= 1.0 }.all { on(it.second.box, room.plateBox) })
     }
 
     @Test

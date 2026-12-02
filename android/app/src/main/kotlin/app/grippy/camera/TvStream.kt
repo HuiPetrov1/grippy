@@ -160,7 +160,7 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
         }
         if (!picture.free) return
         // On the picture clock rather than at t: frames come every 33 ms, so this alternates between every 2nd and
-        // 3rd frame and averages 12 a second instead of rounding down to 10.
+        // 3rd frame when frames come late, and averages 15 a second.
         if (picture.offer(image, t, rotation, cut, weight, frameAge(image))) lastPictureAt = maxOf(lastPictureAt + PICTURE_EVERY_SEC, t - PICTURE_EVERY_SEC)
     }
 
@@ -215,8 +215,11 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
 
     companion object {
         private const val TAG = "GrippyTv"
-        /** At most 12 pictures a second (fewer when the network or the phone cannot keep up). */
-        const val PICTURE_EVERY_SEC = 1.0 / 12
+        /**
+         * At most 15 pictures a second (fewer when the network or the phone cannot keep up): every second camera
+         * frame. The TV took 9 to 10 a second of 480 × 640 without trouble (3 Dec 2026), all the phone sent.
+         */
+        const val PICTURE_EVERY_SEC = 1.0 / 15
         private const val REPORT_MS = 5_000L
         private const val AGE_LIMIT_NS = 2_000_000_000L
     }

@@ -552,6 +552,19 @@ of 1280 × 960, right under the dark gap of the bed. What it showed, and what wa
   box around the point). The pinned one is never given up for another; it is counted from its first lift; lost, its
   own look is searched for around where it was tapped. Void when the camera moves.
 
+- **The first guess, on the real pictures.** Three sets came home with 18 full-size stills. The plates are two thin
+  black discs on a white mat, 130–200 × 20–35 px from the floor: by the square root of their area "small" (size
+  mark 0.4), and the best-looking thing was the black turned leg of a table, a knee in shadow or the person's hair in
+  all but two stills. Size now goes by width, and a blob as tall as wide or taller scores 0.4 for its shape (full
+  marks from 1.5 times as wide as tall; `.lab/plate/plate.py`'s finder the same). On the stills the plates are then
+  the best-looking thing in 11 of the 15 that show them; in the others a piece of the bed's black frame between the
+  shins (the same size and shape, at the height the plates hang at), or nothing when the plates are tipped in the
+  air. Measuring "black" as the largest of red, green and blue, so that blue jeans are not dark, changed one still.
+- **The delay to the TV.** From the home network: 20 ms to Cloudflare's nearest door (Sofia), 60 ms there and back
+  to the relay object (it runs in Frankfurt; a hint for Eastern Europe put a new one in Frankfurt too). The phone's
+  sockets now send at once (TCP_NODELAY: the tail of every picture waited for an acknowledgement) and it offers 15
+  pictures a second instead of 12 (the TV took all 9–10 a second of 480 × 640 it was sent). Not measured end to end.
+
 **Not proven:** no real lift has been seen from this place (the person never started: the app said it could not see
 the weight). How big the real lifts are there, whether the hanging plates part from the jeans behind them, and
 whether the patch holds through the pick-up are open until a set with lifts arrives. `.lab/plate/plate.py` has not

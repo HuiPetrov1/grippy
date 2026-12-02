@@ -444,6 +444,9 @@ class FitboardLive(
             OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)
+                // Every message leaves at once: by default the last part of a picture, and a number sent while one is on
+                // its way, wait for the server's acknowledgement of what went before (Nagle), a round trip each.
+                .socketFactory(NoDelaySockets)
                 // No OkHttp ping: the connections ping themselves every 1.5 s with the protocol's own ping, which
                 // notices a dead connection in 5 s instead of 15–30.
                 .build()
@@ -461,4 +464,17 @@ class FitboardLive(
             return "$ws/api/live/publish?v=1"
         }
     }
+}
+
+/** Plain sockets with TCP_NODELAY set: what is written goes out now, not when the last packet has been acknowledged. */
+private object NoDelaySockets : javax.net.SocketFactory() {
+    private val base = javax.net.SocketFactory.getDefault()
+    private fun java.net.Socket.now(): java.net.Socket = apply { runCatching { tcpNoDelay = true } }
+    override fun createSocket(): java.net.Socket = base.createSocket().now()
+    override fun createSocket(host: String, port: Int): java.net.Socket = base.createSocket(host, port).now()
+    override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int): java.net.Socket =
+        base.createSocket(host, port, localHost, localPort).now()
+    override fun createSocket(host: java.net.InetAddress, port: Int): java.net.Socket = base.createSocket(host, port).now()
+    override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int): java.net.Socket =
+        base.createSocket(address, port, localAddress, localPort).now()
 }
