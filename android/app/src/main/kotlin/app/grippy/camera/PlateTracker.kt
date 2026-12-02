@@ -36,11 +36,13 @@
 //     replaced while the set goes on, so the height cannot drift: every frame is measured against the same patch.
 //  3. CONFIRM by movement ([PlateTracker]): up to [PlateTuning.KEEP] candidates are followed at once (what has moved
 //     lately first; one that has had its chance without moving gives its place to the next, never one moving right
-//     now) and each one's height runs through its own rep counter. The one that goes up and down like a lifted weight
-//     is the weight, if it also looks like plates (at least [PlateTuning.MOVE_SCORE], and [PlateTuning.MOVE_LOOK] of
-//     the best-looking one followed: a leg bobbing along, a print on a swaying shirt is not the weight for moving);
-//     before anything has moved, the best-looking one is (and it is marked on the screen, so the person can see it
-//     is the right thing). The camera's own shake is measured on still patches of the room ([Steady]) and taken out.
+//     now) and each one's height runs through its own rep counter. Before anything lifts, the best-looking one is the
+//     weight (and it is marked on the screen, so the person can see it is the right thing). Another takes over only
+//     by lifting in a rhythm, [PlateTuning.PROVEN_REPS] quick lifts in a row, while the one taken makes no rep, and
+//     only if it also looks like plates (at least [PlateTuning.MOVE_SCORE], and [PlateTuning.MOVE_LOOK] of the
+//     best-looking one followed: a leg bobbing along, a print on a swaying shirt is not the weight for moving). In the
+//     second real session two shifts of a knee, 7 and 9 px, four seconds apart, took the weight from the plates lying
+//     in plain view. The camera's own shake is measured on still patches of the room ([Steady]) and taken out.
 //  4. THE CAMERA ITSELF MOVING ([ViewWatch]): when most of the view changes at once, or it shifts as a whole, or the
 //     still anchors move up or down, everything found is void: nothing is followed, seen or counted until the view
 //     has been still for [PlateTuning.STILL_SEC], then the finding starts from scratch (the count so far is kept).
@@ -50,7 +52,9 @@
 //     the bottom (the rise must stand out of the height's noise, be [PlateTuning.MIN_RISE_H] of the picture, and,
 //     once there are reps, a real part of the usual rise, carried over when the plates are found again), counted the
 //     moment the plate has come back down [PlateTuning.TURN] of the rise: at once, and only once (the next rep needs
-//     the plate to come down [PlateTuning.REARM] of the rise first, so a wobble at the top is not a second rep). The
+//     the plate to come down [PlateTuning.REARM] of the rise first, so a wobble at the top is not a second rep). A
+//     rise under [PlateTuning.SURE_RISE_W] of the weight's width counts only as one of a rhythm of
+//     [PlateTuning.PROVEN_REPS] (the first ones together when the last of them comes): a single small rise is a nudge. The
 //     lift, from the last moment at the bottom to the top, takes at least [PlateTuning.MIN_LIFT_SEC] (the session
 //     counted the plates jiggling on the strap, 0.10–0.14 s, as reps; its real lifts took 0.30–0.37 s); a rise taking
 //     longer than [PlateTuning.MAX_LIFT_SEC] is a drift or the plates being picked up, and the bottom moves up to
@@ -132,11 +136,12 @@ object PlateTuning {
     /** A blob cut off by the picture's left or right edge (a bag, the end of a band): its size is unknown. */
     const val SIDE_SCORE = 0.5
     /**
-     * Looks enough like plates to say "found" before it has moved (on the first real session's whole-view pictures the
-     * plates scored 0.29 in the median by the old app's view, 0.32 at the last place; what else was best, 0.2–0.25).
-     * Anything that has gone up and down like a weight is found.
+     * Looks enough like plates to be marked on the screen before it has moved. Low on purpose: how plate-like the plates
+     * look depends on where the phone stands (0.29 in the first real session, 0.16–0.24 from across the room in the
+     * second, lying on a rug, where 0.25 as the rule said "can't see the weight" with the box right on them). What is
+     * marked is the best-looking thing in view, and the person sees on the TV whether the box is on the plates.
      */
-    const val SEEN_SCORE = 0.25
+    const val SEEN_SCORE = 0.12
     /**
      * Looks enough like plates for its movement to make it the weight. On the lab's clips legs and sleeves bobbing
      * with the reps were taken for the weight without this; whatever moves is not the weight just for moving.
@@ -182,6 +187,14 @@ object PlateTuning {
     const val CHAIN_FRAMES = 150
     /** …and only when it matches this much better than the reference. */
     const val CHAIN_BETTER = 0.1
+    /**
+     * Matching only so-so (under [RECENT_Q]) for this many frames in a row: the plate is looked for up to [WIDE_REACH]
+     * of its width above and below, and a clearly better match there ([RECENT_Q], and [CHAIN_BETTER] better) is the
+     * plate. At the top of a lift the plates pass in front of the dark gap under a bed, black on black; the patch
+     * then sat on the gap, matching 0.7, while the plates came down again out of its reach.
+     */
+    const val WIDE_AFTER = 3
+    const val WIDE_REACH = 1.0
     /** A patch whose brightness varies less than this (grey levels, standard deviation) has nothing to follow. */
     const val MIN_CONTRAST = 2.0
     /** Frames between looks for the plates while none is followed… */
@@ -225,10 +238,31 @@ object PlateTuning {
     const val STEEP_SHARE = 0.5
     /** A plate held up this long: start again from where it is. */
     const val MAX_REP_SEC = 10.0
-    /** Reps a candidate must make (before the set or in it) to be taken for the weight over a better-looking one… */
-    const val PROVEN_REPS = 2
-    /** …each lifted within this (real lifts take 0.3 s; a swaying body "lifts" over a second or more). */
+    /**
+     * Lifts in a row, a rhythm, that a candidate must make (before the set or in it) to be taken for the weight over
+     * the one taken for its look. Two were enough until the second real session: the plates lay on the rug, marked,
+     * the person shifted a knee twice, four seconds apart, by 7 and 9 px, and the knee was "the weight" for the rest
+     * of the set, with two reps counted that nobody did…
+     */
+    const val PROVEN_REPS = 3
+    /** …each lifted within this (real lifts take 0.3 s; a swaying body "lifts" over a second or more)… */
     const val PROOF_LIFT_SEC = 0.8
+    /** …their tops at most this far apart (a set's reps follow each other; a body shifts now and then). */
+    const val RUN_GAP_SEC = 4.0
+    /**
+     * A rise of this share of the weight's own width is a lift by itself and counted at once (the knee's shifts were
+     * 0.07 and 0.09 of its width; the real exercise lifts the plates 0.3 and more). A smaller one is counted only as
+     * part of a rhythm of [PROVEN_REPS] (the first ones together when the last of them comes), and at once from then
+     * on, in this set and the next ones, for as long as the same thing is followed: a single small rise of something
+     * that never lifted in a rhythm is a nudge, a foot against the plates, a twitch.
+     */
+    const val SURE_RISE_W = 0.2
+    /**
+     * The weight has not made a rep for this long while the set goes on: other things are looked for and followed
+     * again, and one that lifts in a rhythm takes over (the wrong thing was taken, or the plates were put down and
+     * picked up elsewhere).
+     */
+    const val IDLE_SEC = 4.0
     /** Before anything moved: another candidate this much better-looking takes over. */
     const val BETTER = 1.3
 
@@ -694,6 +728,8 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
     internal var off = 0
     /** When it was found (the tracker's clock). */
     var born = 0.0
+    /** When it first lifted in a rhythm ([PlateTuning.PROVEN_REPS] in a row): small rises after that are reps at once. */
+    var provenAt = Double.POSITIVE_INFINITY
     internal var baseX = 0.0
 
     init {
@@ -794,6 +830,8 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
      */
     private var recent: FloatArray? = null
     private var chained = 0
+    /** Frames in a row the reference matched only so-so. */
+    private var soso = 0
     /** This frame was followed on the plate's recent look, not on the reference. */
     var onRecent = false
         private set
@@ -890,6 +928,14 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
         // Read once: two coarse searches at most (the second around the first's edge), then pixel steps.
         read(grey, kx, cx0, cy0 - 2 * ky * sy - sy, cy0 + 2 * ky * sy + sy)
         var m = search(grey, patch, memo, cx0, cy0, kx, ky)
+        if (anchor || m.q >= PlateTuning.RECENT_Q) soso = 0
+        else if (++soso >= PlateTuning.WIDE_AFTER && soso % PlateTuning.WIDE_AFTER == 0) {
+            // So-so where it should be for a while: it may have gone on unseen (see [PlateTuning.WIDE_AFTER]).
+            val far = max(ky + 1, ceil(PlateTuning.WIDE_REACH * unit / sy).toInt())
+            read(grey, kx, cx0, cy0 - 2 * far * sy - sy, cy0 + 2 * far * sy + sy)
+            val wide = search(grey, patch, memo, cx0, cy0, kx, far)
+            if (wide.q >= PlateTuning.RECENT_Q && wide.q > m.q + PlateTuning.CHAIN_BETTER) { m = wide; soso = 0 }
+        }
         val r = recent
         if (m.q >= PlateTuning.RECENT_Q) {
             chained = 0
@@ -1231,8 +1277,9 @@ class PlateTracker {
             counting -> PlateTuning.SEARCH_COUNTING
             else -> PlateTuning.SEARCH_EVERY
         }
-        // Once the weight has proven itself in the set, the others are no longer worth following or looking for.
-        val settled = counting && c != null && c.counter.reps.size >= PlateTuning.PROVEN_REPS
+        // Once the weight is lifting in the set, the others are no longer worth following or looking for; when it has
+        // made no rep for a while they are again (the wrong thing may have been taken, see [choose]).
+        val settled = counting && c != null && c.counter.reps.size >= PlateTuning.PROVEN_REPS && t - c.counter.reps.last().t <= PlateTuning.IDLE_SEC
         if (settled) tracks.retainAll { it === c }
         if (!settled && frame - lastSearch >= every) {
             lastSearch = frame
@@ -1272,6 +1319,7 @@ class PlateTracker {
                     // The same plate found again: its count goes on, its rep starts afresh.
                     tr.counter = was.counter.also { it.rearm() }
                     tr.practice = was.practice.also { it.rearm() }
+                    tr.provenAt = was.provenAt
                     chosen = tr; lost = null
                 }
             }
@@ -1279,26 +1327,22 @@ class PlateTracker {
         if ((steady.count < PlateTuning.ANCHORS && frame % PlateTuning.SEARCH_EVERY == 0) || steady.count == 0) {
             steady.choose(grey, small, sw, sh, block, tracks.map { keepOut(it, grey) })
         }
-        var fresh: List<PlateRep> = emptyList()
         for (tr in tracks) {
             if (tr.q < PlateTuning.LOST_Q) continue
             val u = up(tr)
             tr.practice.push(t, u)
             val carry = carried()
             tr.practice.carried = carry; tr.counter.carried = carry
-            if (counting) {
-                val r = tr.counter.push(t, u)
-                if (r != null && tr === chosen) fresh = fresh + r
-            }
+            if (counting) tr.counter.push(t, u)
         }
-        // Only reps after the last one counted (a plate found again, or another one taken over, may have counted the same).
-        fresh = choose(fresh).filter { it.t > lastRepT }
+        choose(t)
+        val now = chosen
+        val fresh = if (counting && now != null) due(now) else emptyList()
         for (r in fresh) {
-            usual += r.rise / max(1e-6, chosen!!.unit)
-            lastRepT = r.t
+            usual += r.rise / max(1e-6, now!!.unit)
+            lastRepT = max(lastRepT, r.t)
         }
         count += fresh.size
-        val now = chosen
         var height: Double? = null
         if (now != null && now.q >= PlateTuning.LOST_Q) {
             val b = now.now()
@@ -1314,11 +1358,49 @@ class PlateTracker {
      * Reps handed to the count at once (a plate that has just proven itself): not those far smaller than the biggest of
      * them (the plates jiggling on the strap before the first real lift).
      */
-    private fun quick(reps: List<PlateRep>): Int = reps.count { it.top - it.start <= PlateTuning.PROOF_LIFT_SEC }
-
     private fun real(reps: List<PlateRep>): List<PlateRep> {
         val top = reps.maxOfOrNull { it.rise } ?: return emptyList()
         return reps.filter { it.rise >= PlateTuning.USUAL_SHARE * top }
+    }
+
+    /**
+     * The reps of the weight [tr] to count now: those after the last one counted (a plate found again, or another one
+     * taken over, may have counted the same) that are a lift by themselves ([PlateTuning.SURE_RISE_W]), or one of a
+     * rhythm of [PlateTuning.PROVEN_REPS], or made after it first lifted in such a rhythm: a single small rise of
+     * something that never did is not a rep.
+     */
+    private fun due(tr: PlateTrack): List<PlateRep> {
+        if (tr.provenAt.isInfinite()) {
+            // Since it was found, before the set too: the third of the first three in a row.
+            val p = tr.practice.reps
+            for (i in 2 until p.size) {
+                if (p[i].top - p[i - 1].top <= PlateTuning.RUN_GAP_SEC && p[i - 1].top - p[i - 2].top <= PlateTuning.RUN_GAP_SEC) { tr.provenAt = p[i].t; break }
+            }
+        }
+        val reps = tr.counter.reps
+        val n = reps.size
+        if (n == 0 || reps[n - 1].t <= lastRepT) return emptyList()
+        // How many reps follow each other where each one stands.
+        val run = IntArray(n)
+        var a = 0
+        for (i in 1..n) {
+            if (i == n || reps[i].top - reps[i - 1].top > PlateTuning.RUN_GAP_SEC) { for (k in a until i) run[k] = i - a; a = i }
+        }
+        val out = ArrayList<PlateRep>()
+        for (i in 0 until n) {
+            val r = reps[i]
+            if (r.t > lastRepT && (run[i] >= PlateTuning.PROVEN_REPS || r.rise >= PlateTuning.SURE_RISE_W * tr.unit || r.t > tr.provenAt)) out += r
+        }
+        return if (out.size > 1) real(out) else out
+    }
+
+    /** The quick lifts at the end of [reps] that follow each other (tops at most [PlateTuning.RUN_GAP_SEC] apart). */
+    private fun rhythm(reps: List<PlateRep>): List<PlateRep> {
+        val q = reps.filter { it.top - it.start <= PlateTuning.PROOF_LIFT_SEC }
+        if (q.isEmpty()) return q
+        var i = q.size - 1
+        while (i > 0 && q[i].top - q[i - 1].top <= PlateTuning.RUN_GAP_SEC) i--
+        return q.subList(i, q.size)
     }
 
     /** The candidate and the space above it (strap, hand, forearm) and beside it: no anchor there. */
@@ -1328,43 +1410,40 @@ class PlateTracker {
     }
 
     /**
-     * The one that moved like a weight, else the best-looking. In a set it changes only while that costs no counted
-     * rep, and then the newly chosen one's reps are the count. Returns the reps that are new to the count.
+     * Which one is the weight. Before anything lifts: the best-looking. Another takes over only by lifting in a rhythm
+     * right now ([PlateTuning.PROVEN_REPS] quick lifts in a row, or two of [PlateTuning.SURE_RISE_W] of its width) while
+     * the one taken makes no rep, and only if it also looks somewhat like plates. What is counted follows from the
+     * choice ([due]).
      */
-    private fun choose(fresh: List<PlateRep>): List<PlateRep> {
-        if (tracks.isEmpty()) return fresh
+    private fun choose(t: Double) {
+        if (tracks.isEmpty()) return
         // Moving like a weight counts only for what also looks somewhat like plates (not a leg bobbing along), and not
         // far less so than the best-looking thing followed.
         val least = max(PlateTuning.MOVE_SCORE, PlateTuning.MOVE_LOOK * tracks.maxOf { it.score })
-        val best = tracks.maxWith(
-            compareBy<PlateTrack>(
-                { it.score >= least && quick(it.practice.reps) >= PlateTuning.PROVEN_REPS },
-                { if (it.score >= least) quick(it.counter.reps) else 0 },
-                { it.score },
-            ),
-        )
+        fun reps(tr: PlateTrack) = if (counting) tr.counter.reps else tr.practice.reps
+        fun lifting(tr: PlateTrack): Int {
+            if (tr.score < least) return 0
+            val r = rhythm(reps(tr))
+            if (r.isEmpty() || t - r.last().t > PlateTuning.RUN_GAP_SEC) return 0
+            // Two in a row that are lifts by themselves will do.
+            val sure = r.size >= 2 && r.takeLast(2).all { it.rise >= PlateTuning.SURE_RISE_W * tr.unit }
+            return if (r.size >= PlateTuning.PROVEN_REPS || sure) r.size else 0
+        }
         val c = chosen
+        val mover = tracks.filter { it !== c }.maxByOrNull { lifting(it) }?.takeIf { lifting(it) > 0 }
         if (c == null) {
-            chosen = best
-            // Newly taken for the weight once it has proven itself: its reps of this set are the count's (those after the
-            // last one counted: after the camera moved, the plates are found again and prove themselves anew).
-            val proven = best.score >= least && quick(best.counter.reps) >= PlateTuning.PROVEN_REPS
-            return if (counting && proven) real(best.counter.reps) else fresh
+            chosen = mover ?: tracks.maxBy { it.score }
+            return
         }
-        if (best === c) return fresh
-        var out = fresh
-        if (best.score < least) {
-            // Not a candidate for taking over.
-        } else if (counting) {
-            if (c.counter.reps.isEmpty() && quick(best.counter.reps) >= PlateTuning.PROVEN_REPS) {
-                chosen = best
-                out = real(best.counter.reps)
-            }
-        } else if (quick(best.practice.reps) >= PlateTuning.PROVEN_REPS && quick(c.practice.reps) < PlateTuning.PROVEN_REPS) {
-            chosen = best
-        } else if (quick(c.practice.reps) < PlateTuning.PROVEN_REPS && best.score > PlateTuning.BETTER * c.score) {
-            chosen = best
+        if (mover != null) {
+            // From a weight that is not lifting itself: lying there, or the wrong thing.
+            val last = reps(c).lastOrNull()
+            val idle = (last == null || t - last.t > PlateTuning.IDLE_SEC) && !(if (counting) c.counter else c.practice).stirring()
+            if (idle) chosen = mover
+        } else if (!counting && c.practice.reps.isEmpty()) {
+            // Before anything moved: another one much better-looking.
+            val best = tracks.maxBy { it.score }
+            if (best.score > PlateTuning.BETTER * c.score) chosen = best
         }
-        return out
     }
 }

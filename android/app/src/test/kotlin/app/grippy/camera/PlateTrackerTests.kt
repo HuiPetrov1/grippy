@@ -216,12 +216,37 @@ class PlateTrackerTests {
         val lifts = Lifts(20, 0.015 * 640)
         val run = realSet(lifts)
         assertEquals(20, run.counts.size)
-        // Each rep counted once, soon after its top: never before it, never a burst.
+        // Lifts this small (a tenth of the plates' width) are reps once there is a rhythm of them: the first three
+        // together soon after the third's top (second real session: a knee shifting as much, twice, was "two reps").
+        // From then on each rep once, soon after its top: never before it, never a burst.
         for ((k, top) in lifts.tops.withIndex()) {
-            val late = run.counts[k] - top
+            val late = run.counts[k] - (if (k < 2) lifts.tops[2] else top)
             assertTrue("rep ${k + 1} counted ${"%.2f".format(late)} s after its top", late in 0.0..0.5)
         }
-        assertTrue(run.counts.zipWithNext().all { (a, b) -> b - a > 0.8 * lifts.period })
+        assertTrue(run.counts.drop(2).zipWithNext().all { (a, b) -> b - a > 0.8 * lifts.period })
+    }
+
+    @Test
+    fun inTheNextSetSmallLiftsCountFromTheFirst() {
+        // The same plates, not moved, a second set: they have lifted in a rhythm before, so each rep counts at its top.
+        val room = Room()
+        val first = Lifts(6, 0.015 * 640)
+        val second = Lifts(6, 0.015 * 640, from = first.end + 8.0)
+        val tracker = PlateTracker()
+        val counts = ArrayList<Double>()
+        for (i in 0 until ((second.end + 2.0) * FPS).toInt()) {
+            val t = i / FPS
+            if (i == (2.0 * FPS).toInt()) tracker.begin()
+            if (i == ((first.end + 3.0) * FPS).toInt()) tracker.end()
+            if (i == ((first.end + 6.0) * FPS).toInt()) { tracker.begin(); counts.clear() }
+            val up = first.at(t) + second.at(t)
+            val (sx, sy) = shake(t, 0.8)
+            val g = room.frame(Room.Pose(up = up, hand = 3 * up, shakeX = sx, shakeY = sy))
+            val v = tracker.push(t, g, smallOf(g, 4), g.width / 4, g.height / 4, 4.0)
+            repeat(v.reps.size) { counts += t }
+        }
+        assertEquals(6, counts.size)
+        for ((k, top) in second.tops.withIndex()) assertTrue("rep ${k + 1} at ${counts[k]}, top $top", counts[k] - top in 0.0..0.5)
     }
 
     @Test

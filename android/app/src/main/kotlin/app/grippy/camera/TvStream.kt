@@ -190,15 +190,9 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
         val sec = (now - reportedAt).coerceAtLeast(1) / 1000.0
         reportedAt = now
         if (s.sent == 0 && s.refused == 0 && wasHeld == 0) return
-        // More than a quarter of the wanted pictures held back by the network: make them smaller (than they are now,
-        // whichever limit made them); none: let the network's limit grow again.
-        val wanted = s.sent + s.refused + wasHeld
+        // The network's limit on the picture size follows what got out ([PictureSize.sent]).
         val size = picture.size
-        size.network = when {
-            (wasHeld + s.refused) * 4 > wanted -> minOf(size.network, size.limit) * 4 / 5
-            wasHeld + s.refused == 0 -> size.network * 5 / 4
-            else -> size.network
-        }
+        size.sent(s.sent / sec, wasHeld + s.refused)
         Log.i(
             TAG,
             "pictures %.1f/s sent (%d held back by the network, %d refused), %d KB, %d×%d q%d (limit %d, server %s, network %d), copy %.1f ms, JPEG %.1f ms, camera→socket %.0f ms (max %.0f), socket→got %d ms, %s".format(

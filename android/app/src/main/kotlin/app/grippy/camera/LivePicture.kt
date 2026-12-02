@@ -258,6 +258,23 @@ class PictureSize {
     /** Bytes a picture should stay under now: the smaller of the two limits. */
     val limit: Int get() = minOf(serverBytes ?: DEFAULT_BYTES, networkBytes)
 
+    /**
+     * What got out in the last few seconds: [rate] pictures a second, [held] not sent because the last ones were not
+     * answered yet. Too few for the TV with some held back: the network's limit goes down a step (from what the
+     * pictures are now, whichever limit made them), but never to mush. Plenty, or none held: it grows again.
+     *
+     * Until 2 Dec 2026 "a quarter of 12 a second held back" made them smaller. The server answers each picture after a
+     * round trip, so 9 to 11 a second is all that ever goes, whatever their size: every set's pictures shrank to
+     * 96 × 128 within half a minute, while the TV wanted 6 a second of 10 to 20 KB.
+     */
+    fun sent(rate: Double, held: Int) {
+        network = when {
+            rate >= PLENTY_RATE || held == 0 -> networkBytes * 5 / 4
+            rate < ENOUGH_RATE -> maxOf(NETWORK_FLOOR_BYTES, minOf(networkBytes, limit) * 4 / 5)
+            else -> networkBytes
+        }
+    }
+
     /** Bytes of the last pictures ÷ what [RUNG_BYTES] predicted for them (1: as busy as the measured room). */
     @Volatile var busy = 1.0
         private set
@@ -292,6 +309,12 @@ class PictureSize {
         /** The protocol's range for `pic`. */
         const val MIN_BYTES = FitboardLive.MIN_PICTURE_BYTES
         const val MAX_BYTES = FitboardLive.MAX_PICTURE_BYTES
+        /** The TV shows 5 to 7.5 pictures a second (Fitboard's relay): fewer than this getting out is too few… */
+        const val ENOUGH_RATE = 5.0
+        /** …and this many is plenty: the network is not what limits them. */
+        const val PLENTY_RATE = 7.0
+        /** The network's limit never goes under this (about 192 × 256): fewer pictures, each still worth looking at. */
+        const val NETWORK_FLOOR_BYTES = 9_000
         /** Until the server says (and for a server before 1.2): what the phone made before 1.2. */
         const val DEFAULT_BYTES = 30_000
         const val Q_MIN = 50

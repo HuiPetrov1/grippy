@@ -512,6 +512,43 @@ sends each set's trace (version 7: what was chosen and why, every search with ea
 full-size stills to the person's own Fitboard (`camera/TraceUpload.kt`, `Stills.kt`; pulled with Fitboard's
 `scripts/trace-pull.mjs`): the next tuning is to be done on those.
 
+## Run 8 — after the second real session (2 Dec 2026, night)
+
+The first set the camera phone sent home (trace version 7; private, `.lab/real-sets/`; its first 21 s, the rest was
+still on the phone). The phone lay on its side across the room; the plates rested on a rug in plain view, 152 × 40 px
+of 1280 × 960, right under the dark gap of the bed. What it showed, and what was changed (`camera/PlateTracker.kt`,
+`LivePicture.kt`, `TvStream.kt`; tests `PlateSecondSessionTests`, `LivePictureTests`):
+
+- **"Can't see the weight" with the box on the plates.** The plates were the best-looking thing in view and chosen,
+  with a score of 0.24; "found" needed 0.25 (set on the first session's view, where they scored 0.29). In this view
+  everything plausible scored 0.13–0.2. How plate-like the plates look depends on where the phone stands, so an
+  absolute mark cannot say "found": `SEEN_SCORE` is 0.12 now, and what is marked is the best-looking thing; the
+  person sees on the TV whether the box is on the plates.
+- **A knee was taken for the weight.** The person shifted a knee twice, 7 and 9 px (0.07 and 0.09 of its box's width,
+  lifted in 0.2–0.3 s), four seconds apart. A rep needed 3.6 px and two "reps" made a candidate the weight: the knee
+  took the box from the plates, two reps were counted that nobody did, and since the weight had "proven itself" the
+  plates were never looked at again. Now: another candidate takes over only by lifting in a rhythm right now, three
+  quick lifts in a row (tops at most 4 s apart) or two of at least 0.2 of its width, and only while the one taken
+  makes no rep. A rise under 0.2 of the weight's width is a rep only as one of three in a row (the first ones are
+  counted together when the third comes), or after the same thing has lifted in such a rhythm before (then at once,
+  in later sets too). When the weight has made no rep for 4 s in a set, the others are looked for and followed again,
+  so a wrong choice is undone by the plates lifting.
+- **Plates lifted in front of the bed's gap** (found on the made-up copy of this room, not in the trace: nothing was
+  lifted in its 21 s). Black on black they cannot be told from the gap; the patch stayed on the gap, matching 0.7, and
+  the plates came down out of its reach. Now a so-so match (under 0.75) for 3 frames looks a plate's width up and down
+  for a clearly better one.
+- **The TV's pictures were 96 × 128** from half a minute into every set. Not the TV, not the relay (it asked for
+  9,000 bytes and more): the phone's own "network" limit. It made the pictures smaller whenever a quarter of the 12 a
+  second it wanted were held back; the server answers each picture after a round trip, so 9–11 a second is all that
+  ever goes, whatever their size. Now it goes down only when fewer than 5 a second get out (the TV shows 5–7.5), never
+  under 9,000 bytes, and up again at 7 a second.
+
+**Not proven:** no real lift has been seen from this place (the person never started: the app said it could not see
+the weight). How big the real lifts are there, whether the hanging plates part from the jeans behind them, and
+whether the patch holds through the pick-up are open until a set with lifts arrives. `.lab/plate/plate.py` has not
+been given these rules yet: `PlateBenchTests` (Kotlin against Python) does not hold until it has. With the phone on
+its side the TV shows the middle 3:4 of the view, not all of it.
+
 ## 12. Files
 
 - `repcounter.py` — the reference (features, counter, hand tracks, session). `eval.py` — replay all traces/variants,

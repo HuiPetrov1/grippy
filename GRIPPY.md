@@ -103,15 +103,19 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   the main phone's, the TV's and the measured reps are the same reps. When the plates cannot be seen nothing
   is counted and the screens say "Can't see the weight: move the camera so the plates are in the picture"; it
   never falls back to the hand or to movement in general (the first real set, 2 Dec 2026, did, and counted the
-  hand). The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
+  hand). Before anything lifts, the best-looking dark compact thing in the lower picture has the box ("Weight
+  found": look at the TV whether it is on the plates). Something else takes the box only by lifting in a rhythm
+  (three quick lifts in a row, or two big ones) while the boxed thing makes no rep; a lift under a fifth of the
+  weight's width counts only as one of three in a row (the first three together), a bigger one at once (second real
+  session: a knee shifting twice took the box from the plates lying in plain view and counted two reps). The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
   `PlateBenchTests` checks the Kotlin against the Python reference when `GRIPPY_PLATELAB` points at the
   lab's fixtures. The first real session (2 Dec 2026, recorded from the TV) is replayed by `.lab/plate/replay.py`:
   its findings are in `PlateTracker.kt`'s header. Proven there only as far as the TV's small pictures allow. `WeightCounter.kt` and `RepCounter.kt` (the
   tile and hand counters it replaced) are kept but no longer used by the camera.
 - **Framing:** phone on a stand; **the weight in the picture** for the whole rep, with the strap and the
   hand if possible; nothing else moving up and down near it. The main phone's camera view shows the
-  picture and tints what is being followed green ("Following the weight"). The count appears after the
-  3rd rep; sets of 1–2 reps are not counted. The main phone shows the camera's frame rate; below 20 a
+  picture and tints what is being followed green ("Following the weight"). Lifts of a fifth of the weight's
+  width or more count from the first; smaller ones from the 3rd (all three then). The main phone shows the camera's frame rate; below 20 a
   second, give it more light.
 - **The workout (Workout tab):** one big card per exercise: its drawing, the weight at the side with − and +
   (tap the number for bigger steps), the arm with ‹ › arrows (the drawing turns over for the left arm), what

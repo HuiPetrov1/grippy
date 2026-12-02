@@ -70,6 +70,31 @@ class PictureSizeTests {
     }
 
     @Test
+    fun aRoundTripIsNotASlowNetwork() {
+        // The second real session: 9 to 11 pictures a second went out whatever their size (each waits for the server's
+        // answer), a quarter of the 12 wanted were "held back", and the pictures shrank to 96 × 128 for the whole set.
+        val size = PictureSize()
+        size.server = 18_000
+        repeat(20) { size.sent(rate = 9.5, held = 12) }
+        assertEquals("plenty get out: the TV's wish stands", 18_000, size.limit)
+        // Too few get out and some are held back: smaller, step by step, but never mush.
+        repeat(3) { size.sent(rate = 3.0, held = 20) }
+        assertTrue("smaller: ${size.limit}", size.limit in 9_000..9_300)
+        repeat(20) { size.sent(rate = 3.0, held = 20) }
+        assertEquals(PictureSize.NETWORK_FLOOR_BYTES, size.limit)
+        val plan = size.plan()
+        assertTrue("still a picture: ${plan.w} × ${plan.h}", plan.w >= 168)
+        // Between enough and plenty: left alone. Plenty again: back up to the TV's wish.
+        size.sent(rate = 6.0, held = 5)
+        assertEquals(PictureSize.NETWORK_FLOOR_BYTES, size.limit)
+        repeat(8) { size.sent(rate = 8.0, held = 3) }
+        assertEquals(18_000, size.limit)
+        // Too few because nobody wanted more (none held): not the network's doing.
+        size.sent(rate = 2.0, held = 0)
+        assertEquals(18_000, size.limit)
+    }
+
+    @Test
     fun theLadderKeepsTheShapeAndNeverGrowsPastTheLargest() {
         val rungs = PictureSize.RUNGS
         assertEquals(LivePicture.OUT_W to LivePicture.OUT_H, rungs.first())
