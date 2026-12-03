@@ -333,7 +333,8 @@ class PlateThirdSessionTests {
         fun at(t: Double) = outs.first { it.first >= t }.second
         assertFalse(at(1.9).locked)
         assertTrue("locked with the next frame", at(2.1).locked && at(2.1).seen)
-        assertTrue(at(5.9).hint == null)
+        assertEquals("the TV says so while aiming", RepSession.LOCKED_NOTE, at(5.9).hint)
+        assertTrue(at(1.9).hint == null)
         // Gone: still locked, not seen, and the screens say what is happening before they ask for anything.
         assertTrue(at(8.0).locked && !at(8.0).seen)
         assertEquals(RepSession.LOOKING_HINT, at(8.0).hint)

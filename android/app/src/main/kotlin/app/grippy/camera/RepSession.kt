@@ -31,7 +31,7 @@ class RepSession(aspect: Float) {
         val live: List<LiveOut> = emptyList(),
         /** The weight is in the picture and followed (steadied: a moment's doubt does not flicker it). */
         val seen: Boolean = false,
-        /** One plain line when the person has to do something, else null. */
+        /** One plain line when the person has to do something (or, aiming, that the weight is locked), else null. */
         val hint: String? = null,
         /** The weight's box, fractions of the upright picture (left, top, right, bottom), while it is followed. */
         val weight: DoubleArray? = null,
@@ -136,6 +136,8 @@ class RepSession(aspect: Float) {
         if (firstAt.isNaN()) firstAt = t
         val hint = when {
             tracker.disturbed -> MOVING_HINT
+            // Aiming, the TV says under "Weight found" that it is locked (in a set its banner would cover the picture).
+            seen && v.locked && !counting -> LOCKED_NOTE
             seen || t - firstAt < FIRST_LOOK_SEC -> null
             // A weight that is known is looked for where it was; only after a while is the person asked to do something.
             v.missing || v.locked -> if (t - unseenSince < LOOKING_SEC) LOOKING_HINT else if (v.locked) PIN_HINT else HINT
@@ -299,6 +301,8 @@ class RepSession(aspect: Float) {
         /** While the camera itself moves (picked up, put down elsewhere): everything found is void until it stands still. */
         const val MOVING_HINT = "The camera is moving: put it down where it sees the plates"
         const val PIN_HINT = "Lost the weight you locked: put it back in view, or pick it again on your phone"
+        /** Not something to do: said on the TV while aiming, so the lock made on the phone is seen to have taken. */
+        const val LOCKED_NOTE = "Locked: nothing else in the room is taken for it"
         /** A known weight that has just gone out of sight: it is looked for where it was, nothing to do yet. */
         const val LOOKING_HINT = "Looking for your weight where it was"
         /** How long that is said before the person is asked to do something. */
