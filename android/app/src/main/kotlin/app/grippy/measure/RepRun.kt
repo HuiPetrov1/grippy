@@ -124,6 +124,9 @@ class RepRun(
     /** The camera's small picture and what it follows in it, about once a second. */
     var view by mutableStateOf<CamEvent.View?>(null)
         private set
+    /** Whether the camera sees the weight, whether it is locked, and where it is (a few times a second; protocol 5). */
+    var weight by mutableStateOf<CamEvent.Weight?>(null)
+        private set
     var aspect by mutableStateOf(0.75f)
         private set
     /** How long the camera has been asked to wake without answering, in seconds. */
@@ -159,6 +162,7 @@ class RepRun(
             }
             is CamEvent.Summary -> summary?.complete(event)
             is CamEvent.View -> view = event
+            is CamEvent.Weight -> weight = event
         }
     }
 

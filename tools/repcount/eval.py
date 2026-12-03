@@ -255,7 +255,8 @@ def read_plate(path):
             share = struct.unpack_from(">f", data, o + 7)[0]; shifted = data[o + 11]
             dy = struct.unpack_from(">f", data, o + 12)[0]; agree = data[o + 16]
             need, noise, hand, f0, f1, f2, f3 = struct.unpack_from(">7f", data, o + 17)
-            why.append(dict(t=t, state=["none", "look", "moved", "camera moving"][state], score=score, practice=practice,
+            why.append(dict(t=t, state=["none", "look", "moved", "camera moving"][state & 3], locked=bool(state & 16),
+                            missing=bool(state & 32), returned=bool(state & 64), score=score, practice=practice,
                             counted=counted, share=share, shifted=shifted, anchors_dy=dy, anchors_agree=agree, need=need,
                             noise=noise, hand=hand, framed=(f0, f1, f2, f3)))
             o += K7

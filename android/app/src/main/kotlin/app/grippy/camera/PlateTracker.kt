@@ -59,6 +59,16 @@
 //     counted the plates jiggling on the strap, 0.10–0.14 s, as reps; its real lifts took 0.30–0.37 s); a rise taking
 //     longer than [PlateTuning.MAX_LIFT_SEC] is a drift or the plates being picked up, and the bottom moves up to
 //     where they have been lowest lately.
+//  6. A KNOWN WEIGHT STAYS THE WEIGHT ([PlateTracker.lock], [PlateTracker.pin], and what has lifted in a rhythm).
+//     The third real session (3 Dec 2026): 44 reps counted, then the plates, tipped on their strap, stopped matching,
+//     and the box jumped to a dark bag a third of the picture away, mid-set. The person asked to lock the target from
+//     their phone. Locked, nothing else in the room takes over, whatever it does. Known (locked or proven), a weight
+//     that stops matching is looked for at once, and only around where its centre has been ([PlateTuning.HOME_BESIDE]);
+//     in a set nothing else is marked meanwhile. And the room is remembered: the small picture is kept while the
+//     weight is followed ([PlateTuning.PAST_EVERY_SEC]), and a place that now looks as it did while the weight was
+//     somewhere else holds nothing new: no candidate is taken there, and a followed weight sitting on such a place
+//     (the patch stays behind on the dark strip of a bed's frame the plates pass on their way up, matching
+//     perfectly) has gone astray and is looked for afresh.
 // The numbers were set and checked on the bench in `.lab/plate/` (bench.py: made-up sets of the first set's scene and
 // of the real exercise, scene_real.py; the lab's clips; replay.py: the finder on the session's own pictures);
 // `PlateTrackerTests` and `PlateRealTests` replay made-up sets through this file, `PlateBenchTests` checks it against
@@ -220,6 +230,53 @@ object PlateTuning {
     const val PIN_LOOK_EVERY = 10
     const val PIN_LOOK_X = 0.5
     const val PIN_LOOK_Y = 1.0
+    /**
+     * A weight that is known (locked or pointed at by the person, or proven by lifting in a rhythm) and then lost is
+     * looked for again only around where it has been: up to this many of its widths beside the places its centre was
+     * at, [HOME_ABOVE] above the highest of them and [HOME_BELOW] below the lowest (it is lifted off the floor and
+     * put back down; it does not walk across the room). In the third real session (3 Dec 2026) the plates, tipped on
+     * their strap after 44 reps, stopped matching, and the box jumped to a dark bag a third of the picture away,
+     * mid-set; the plates then had to prove themselves again and seven seconds of reps went uncounted.
+     */
+    const val HOME_BESIDE = 0.75
+    const val HOME_ABOVE = 1.5
+    const val HOME_BELOW = 0.75
+    /**
+     * …among what is found there that looks at least this much like plates (hanging tipped they scored 0.085, a piece
+     * of the hand above them 0.03) and is between [BACK_SMALLER] and [BACK_LARGER] of its width across (flat on the
+     * mat they were 152 px wide, hanging 128, tipped 88).
+     */
+    const val BACK_SCORE = 0.06
+    /**
+     * A known weight that has matched under [SEEN_Q] for this many frames in a row is looked for like that at once,
+     * while it is still followed as well as it can be: waiting until it was given up ([POOR_FRAMES]) left a second
+     * without the weight in every such moment, and a rep or two with it.
+     */
+    const val BACK_AFTER = 6
+    const val BACK_SMALLER = 0.5
+    const val BACK_LARGER = 2.0
+    /**
+     * What looks now as it did while the weight was followed somewhere else is not the weight: a second pair of plates
+     * a hand's width from where the real ones were lifted, the dark strip of a bed's frame they pass on their way up
+     * (the patch stayed behind on it, matching perfectly, while the plates went on). The small picture is kept every
+     * [PAST_EVERY_SEC] while the weight is followed well, the last [PAST_KEEP] of them, each with where the weight was;
+     * a place the weight was not in then, that differs from then by less than [SAME_GREY] grey levels a cell on
+     * average (once a change of the whole place's brightness of up to [SAME_SHIFT] is taken out), held nothing new.
+     */
+    const val PAST_EVERY_SEC = 0.5
+    const val PAST_KEEP = 16
+    const val SAME_GREY = 5.0
+    const val SAME_SHIFT = 25.0
+    /** The followed weight sitting on such a place for this many frames in a row has gone astray: it is looked for afresh. */
+    const val ASTRAY_FRAMES = 4
+    /** Places it went astray on are remembered as they looked then (this many at most): never again. */
+    const val SHUNNED = 12
+    /**
+     * Between sets a known weight that stays lost this long gives way to the best-looking thing again (it may have
+     * been carried off). In a set it never does: nothing is marked until it is back, or something else lifts in a
+     * rhythm.
+     */
+    const val KNOWN_LOST_SEC = 6.0
     /** A patch whose brightness varies less than this (grey levels, standard deviation) has nothing to follow. */
     const val MIN_CONTRAST = 2.0
     /** Frames between looks for the plates while none is followed… */
@@ -954,6 +1011,21 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
         onRecent = false
         back = false
         if (!alive) return
+        if (stray) {
+            q = 0.0
+            if (++away % PlateTuning.PIN_LOOK_EVERY == 0) {
+                val kxw = ceil(PlateTuning.PIN_LOOK_X * unit / sx).toInt()
+                val kyw = ceil(PlateTuning.PIN_LOOK_Y * unit / sy).toInt()
+                read(grey, kxw, 0, -2 * kyw * sy - sy, 2 * kyw * sy + sy)
+                val home = search(grey, patch, memo, 0, 0, kxw, kyw)
+                if (home.q >= PlateTuning.RECENT_Q) {
+                    dx = home.dx; dy = home.dy; q = home.q
+                    stray = false; back = true
+                    away = 0; soso = 0; chained = 0; recent = null; bad = 0
+                }
+            }
+            return
+        }
         val px = dx + vx; val py = dy + vy
         val reach = reachPx + 1.5 * abs(vy) + (if (anchor) 0.0 else PlateTuning.LOST_GROW * bad)
         val ky = ceil(reach / sy).toInt()
@@ -1022,6 +1094,16 @@ class PlateTrack(grey: Grey, c: PlateCandidate, val score: Double, private val a
 
     /** Frames in a row it matched under [PlateTuning.SEEN_Q] (the tracker lets it go after [PlateTuning.POOR_FRAMES]). */
     internal var poor = 0
+
+    /** Pointed at and not where it should be: anything else followed would have been given up by now. */
+    val gone: Boolean get() = sticky && (stray || bad >= PlateTuning.LOST_FRAMES || poor >= PlateTuning.POOR_FRAMES)
+
+    /** Found to sit on something that was there before it came ([PlateTracker]): it is not followed there any more. */
+    internal var stray = false
+        private set
+
+    /** Pointed at, and astray: not seen from now on, until its own look is found again around where it was pointed at. */
+    internal fun shun() { stray = true; q = 0.0; vx = 0.0; vy = 0.0 }
 
     /** Let go: it has matched poorly too long. */
     internal fun drop() { alive = false }
@@ -1207,6 +1289,10 @@ class PlateView(
     val reps: List<PlateRep>,
     /** The count since [PlateTracker.begin]. */
     val count: Int,
+    /** The person has locked the weight ([PlateTracker.lock], [PlateTracker.pin]). */
+    val locked: Boolean = false,
+    /** A known weight is not where it was and is being looked for around there ([PlateTracker.missing]). */
+    val missing: Boolean = false,
 )
 
 /** Steps 1–4 together. Feed it every frame; [begin] starts a set's count. Not thread-safe. */
@@ -1217,13 +1303,38 @@ class PlateTracker {
         private set
     private var lost: PlateTrack? = null
     /**
-     * What the person pointed at ([pin]): that and nothing else is the weight, whatever else moves, until the camera
-     * itself moves. Null: nothing pointed at.
+     * What the person locked ([lock]) or pointed at ([pin]): that and nothing else is the weight, whatever else moves,
+     * until the camera itself moves or the person unlocks it. Null: nothing locked.
      */
     var pinned: PlateTrack? = null
         private set
-    /** The person has pointed at the weight (and the camera has not moved since). */
+    /** The person has locked the weight (and the camera has not moved since). */
     val pinning: Boolean get() = pinned != null
+    /**
+     * The one the rest of what is known belongs to: [home], where its centre has been matched well (x0, y0, x1, y1,
+     * upright pixels; null before it was), with the greatest width it had ([homeUnit]); [past], the small picture as it
+     * was while the weight was followed, with the cells the weight was in ([Past]); [shunned], the places it went
+     * astray on, as they looked. All start afresh when something else becomes the weight.
+     */
+    private var mine: PlateTrack? = null
+    private var home: DoubleArray? = null
+    private var homeUnit = 0.0
+    /** [cells]: x0, y0, x1, y1 of the small picture, inclusive. */
+    private class Past(val small: FloatArray, val cells: IntArray)
+    private val past = ArrayDeque<Past>()
+    private val shunned = ArrayDeque<Past>()
+    private var pastAt = -1e9
+    private var astray = 0
+    private var lostAt = 0.0
+    /**
+     * A known weight (locked, or proven by lifting in a rhythm) is not where it was followed and is being looked for
+     * around where it has been; nothing else is taken for it meanwhile.
+     */
+    var missing = false
+        private set
+    /** In the last frame the known weight was found again by its place ([back]). For the trace. */
+    var returned = false
+        private set
     private var frame = 0
     private var lastSearch = -1000
     /** Candidates that had their chance lately (box, when). */
@@ -1271,6 +1382,8 @@ class PlateTracker {
         count = 0
         usual.clear(); lastRepT = -1e9
         for (tr in tracks) tr.counter = PlateCounter(tr.unit, pictureH)
+        // A lost one's count is handed on when it is found again: not the last set's.
+        lost?.let { it.counter = PlateCounter(it.unit, pictureH) }
     }
 
     /**
@@ -1281,6 +1394,7 @@ class PlateTracker {
         if (!disturbed) voids++
         tracks.clear(); chosen = null; lost = null; tried.clear()
         pinned = null
+        mine = null; home = null; homeUnit = 0.0; past.clear(); shunned.clear(); astray = 0; missing = false
         steady = Steady(); anchorsAt = Double.NaN
         disturbed = true; calmSince = Double.NaN; why = reason
     }
@@ -1333,11 +1447,127 @@ class PlateTracker {
             tracks += made
             tr = made
         }
+        take(t, tr)
+        return true
+    }
+
+    /**
+     * The person says that what is marked now is the weight ("lock target"): as [pin], without pointing. False when
+     * nothing is followed well enough to be locked (nothing marked, or the camera is moving).
+     */
+    fun lock(t: Double): Boolean {
+        val c = chosen ?: return false
+        if (disturbed || c.q < PlateTuning.SEEN_Q) return false
+        take(t, c)
+        return true
+    }
+
+    /** The person takes the lock off: the weight is chosen by its look and its lifting again. */
+    fun unlock() {
+        pinned?.sticky = false
+        pinned = null
+    }
+
+    private fun take(t: Double, tr: PlateTrack) {
         tr.provenAt = min(tr.provenAt, t)
         pinned?.sticky = false
         tr.sticky = true
         chosen = tr; pinned = tr; lost = null
-        return true
+        own(tr)
+    }
+
+    /** [tr] is the weight now. When that is another thing than before, what was known of the last one is void. */
+    private fun own(tr: PlateTrack) {
+        if (tr === mine) return
+        mine = tr; home = null; homeUnit = 0.0; past.clear(); shunned.clear(); astray = 0
+    }
+
+    /** Known to be the weight: locked by the person, or it has lifted in a rhythm. */
+    private fun known(tr: PlateTrack): Boolean = tr === pinned || tr.provenAt.isFinite()
+
+    /** The cells of the small picture the box [b] (upright pixels) lies in: x0, y0, x1, y1, inclusive. */
+    private fun cells(b: DoubleArray, sw: Int, sh: Int, block: Double): IntArray = intArrayOf(
+        (b[0] / block).toInt().coerceIn(0, sw - 1), (b[1] / block).toInt().coerceIn(0, sh - 1),
+        ((b[2] - 1e-6) / block).toInt().coerceIn(0, sw - 1), ((b[3] - 1e-6) / block).toInt().coerceIn(0, sh - 1),
+    )
+
+    private fun apart(a: IntArray, b: IntArray): Boolean = a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]
+
+    /** [small] looks in and just around the cells [c] as [then] did (see [PlateTuning.SAME_GREY]). */
+    private fun alike(small: FloatArray, then: FloatArray, c: IntArray, sw: Int, sh: Int): Boolean {
+        if (then.size != small.size) return false
+        val x0 = max(0, c[0] - 1); val y0 = max(0, c[1] - 1); val x1 = min(sw - 1, c[2] + 1); val y1 = min(sh - 1, c[3] + 1)
+        val n = (x1 - x0 + 1) * (y1 - y0 + 1)
+        var shift = 0.0
+        for (y in y0..y1) for (x in x0..x1) shift += small[y * sw + x] - then[y * sw + x]
+        shift /= n
+        if (abs(shift) > PlateTuning.SAME_SHIFT) return false
+        var off = 0.0
+        for (y in y0..y1) for (x in x0..x1) off += abs(small[y * sw + x] - then[y * sw + x] - shift)
+        return off / n < PlateTuning.SAME_GREY
+    }
+
+    /**
+     * What is at [box] now was there before: 2 when the weight went astray on that very place, 1 when the place looks
+     * as it did at a time the weight was followed somewhere else, 0 when it holds something new.
+     */
+    private fun wasThere(box: DoubleArray, small: FloatArray, sw: Int, sh: Int, block: Double): Int {
+        val c = cells(box, sw, sh, block)
+        if (shunned.any { !apart(it.cells, c) && alike(small, it.small, it.cells, sw, sh) }) return 2
+        return if (past.any { apart(it.cells, c) && alike(small, it.small, c, sw, sh) }) 1 else 0
+    }
+
+    /** Where a known weight may be found again (x0, y0, x1, y1 for its centre): around where [keeper] has been. */
+    private fun zone(keeper: PlateTrack): DoubleArray {
+        val b = keeper.now()
+        val x = 0.5 * (b[0] + b[2]); val y = 0.5 * (b[1] + b[3])
+        val h = home ?: doubleArrayOf(x, y, x, y)
+        val u = max(homeUnit, keeper.unit)
+        return doubleArrayOf(
+            min(h[0], x) - PlateTuning.HOME_BESIDE * u, min(h[1], y) - PlateTuning.HOME_ABOVE * u,
+            max(h[2], x) + PlateTuning.HOME_BESIDE * u, max(h[3], y) + PlateTuning.HOME_BELOW * u,
+        )
+    }
+
+    private fun within(z: DoubleArray, b: DoubleArray): Boolean =
+        0.5 * (b[0] + b[2]) in z[0]..z[2] && 0.5 * (b[1] + b[3]) in z[1]..z[3]
+
+    /** The known weight [keeper] is [tr] from now on (found again): [tr] is what is locked and chosen. */
+    private fun pass(keeper: PlateTrack, tr: PlateTrack) {
+        tr.provenAt = min(tr.provenAt, keeper.provenAt)
+        tracks.remove(keeper)
+        if (tr !in tracks) {
+            while (tracks.size >= PlateTuning.KEEP) tracks.remove(tracks.minBy { it.score })
+            tracks += tr
+        }
+        if (keeper === pinned) { keeper.sticky = false; tr.sticky = true; pinned = tr }
+        chosen = tr; lost = null
+        mine = tr
+    }
+
+    /**
+     * The known weight [keeper] is not where it was followed (it tipped on its strap, was covered, was put down): the
+     * most plate-like thing found around where it has been ([zone]; what has just moved first, [order]) that is about
+     * its size and was not there already while the weight was somewhere else ([wasThere]) is the weight. Its count goes
+     * on, the rep it was in starts afresh. False when nothing there will do yet.
+     */
+    private fun back(t: Double, grey: Grey, keeper: PlateTrack, order: List<PlateCandidate>, small: FloatArray, sw: Int, sh: Int, block: Double): Boolean {
+        val z = zone(keeper)
+        for (cand in order) {
+            val b = cand.box()
+            if (!within(z, b)) continue
+            if (cand.score < PlateTuning.BACK_SCORE || cand.w / keeper.unit !in PlateTuning.BACK_SMALLER..PlateTuning.BACK_LARGER) continue
+            if (wasThere(b, small, sw, sh, block) > 0) continue
+            // Followed already as a candidate of its own (it was found there before the weight was missed): that one.
+            val held = tracks.firstOrNull { it !== keeper && (overlap(b, it.now()) > 0.2 || nested(b, it.now())) }
+            val tr = held ?: PlateTrack(grey, cand, cand.score).takeIf { it.alive }?.also { it.born = t; it.base = steady.dy } ?: continue
+            if (tr.q < PlateTuning.SEEN_Q) continue
+            tr.counter = keeper.counter.also { it.rearm() }
+            tr.practice = keeper.practice.also { it.rearm() }
+            pass(keeper, tr)
+            return true
+        }
+        return false
     }
 
     /** The followed height of [tr] in pixels, up = more, the camera's shake since it was found taken out. */
@@ -1383,20 +1613,47 @@ class PlateTracker {
             if (tr.back) { tr.counter.rearm(); tr.practice.rearm() }
         }
         lastCost = cost
+        chosen?.takeIf { it.alive && !it.stray && it.q >= PlateTuning.LOST_Q && known(it) }.let { c ->
+            // The known weight on a place that looks as it did before the weight came: it stayed behind on a look-alike
+            // (or the weight was taken away from in front of one). Not followed there; looked for afresh ([back]).
+            val was = if (c == null) 0 else wasThere(c.now(), small, sw, sh, block)
+            astray = if (was == 1) astray + 1 else 0
+            if (c != null && (was == 2 || astray >= PlateTuning.ASTRAY_FRAMES)) {
+                astray = 0
+                val here = cells(c.now(), sw, sh, block)
+                if (was == 1) {
+                    shunned.addLast(Past(small.copyOf(), here))
+                    while (shunned.size > PlateTuning.SHUNNED) shunned.removeFirst()
+                }
+                // Pictures taken while it sat there say the weight was there: it was not.
+                past.removeAll { !apart(it.cells, here) && alike(small, it.small, here, sw, sh) }
+                if (c.sticky) c.shun() else c.drop()
+            }
+        }
         tracks.removeAll { !it.alive }
-        chosen?.let { if (it !in tracks) { lost = it; chosen = null } }
+        chosen?.let { if (it !in tracks) { lost = it; lostAt = t; chosen = null } }
         if (pinned?.let { it !in tracks } == true) pinned = null
+        returned = false
         val c = chosen
+        // The known weight is not where it was followed: it has matched poorly for a moment (it tipped, its look is
+        // another now), or the one locked sits there unmatched, or one proven by its lifting was given up. It is looked
+        // for at once and often, around where it has been ([back]).
+        val keeper = when {
+            c != null -> c.takeIf { known(it) && (it.poor >= PlateTuning.BACK_AFTER || it.gone) }
+            else -> lost?.takeIf { known(it) && (counting || t - lostAt < PlateTuning.KNOWN_LOST_SEC) }
+        }
+        missing = keeper != null
         val every = when {
-            c == null -> PlateTuning.SEARCH_IDLE
+            c == null || missing -> PlateTuning.SEARCH_IDLE
             counting -> PlateTuning.SEARCH_COUNTING
             else -> PlateTuning.SEARCH_EVERY
         }
         // Once the weight is lifting in the set, the others are no longer worth following or looking for; when it has
-        // made no rep for a while they are again (the wrong thing may have been taken, see [choose]).
-        // What the person pointed at needs no others at all.
-        val settled = counting && c != null &&
-            (c === pinned || (c.counter.reps.size >= PlateTuning.PROVEN_REPS && t - c.counter.reps.last().t <= PlateTuning.IDLE_SEC))
+        // made no rep for a while they are again (the wrong thing may have been taken, or the box sits on a look-alike
+        // beside the weight, see [choose]). A locked one is settled from its first rep, any other from its third.
+        val settled = counting && c != null && !missing && c.counter.reps.let { r ->
+            r.isNotEmpty() && t - r.last().t <= PlateTuning.IDLE_SEC && (c === pinned || r.size >= PlateTuning.PROVEN_REPS)
+        }
         if (settled) tracks.retainAll { it === c }
         if (!settled && frame - lastSearch >= every) {
             lastSearch = frame
@@ -1411,6 +1668,7 @@ class PlateTracker {
                 for (y in c.cells[1]..c.cells[3]) for (x in c.cells[0]..c.cells[2]) { sum += moved[y * sw + x]; n++ }
                 c.score * (1 + PlateTuning.MOVED_BOOST * min(1.0, sum / max(1, n) / PlateTuning.MOVED_GREY))
             }
+            if (keeper != null) { returned = back(t, grey, keeper, order, small, sw, sh, block); if (returned) missing = false }
             tried.removeAll { t - it.second >= PlateTuning.TRIED_SEC }
             var swapped = false
             for (cand in order) {
@@ -1432,12 +1690,14 @@ class PlateTracker {
                 tr.base = steady.dy
                 tracks += tr
                 val was = lost
-                if (was != null && chosen == null && pinned == null && tr.near(was)) {
+                // (A known weight comes back only by [back], which is choosier about what it takes.)
+                if (was != null && keeper == null && chosen == null && pinned == null && tr.near(was)) {
                     // The same plate found again: its count goes on, its rep starts afresh.
                     tr.counter = was.counter.also { it.rearm() }
                     tr.practice = was.practice.also { it.rearm() }
                     tr.provenAt = was.provenAt
                     chosen = tr; lost = null
+                    if (mine === was) mine = tr
                 }
             }
         }
@@ -1454,6 +1714,24 @@ class PlateTracker {
         }
         choose(t)
         val now = chosen
+        if (now != null) {
+            prove(now)
+            own(now)
+            if (now.q >= PlateTuning.SEEN_Q) {
+                // Where it has been, for finding it again.
+                val b = now.now()
+                val x = 0.5 * (b[0] + b[2]); val y = 0.5 * (b[1] + b[3])
+                val h = home
+                if (h == null) home = doubleArrayOf(x, y, x, y)
+                else { h[0] = min(h[0], x); h[1] = min(h[1], y); h[2] = max(h[2], x); h[3] = max(h[3], y) }
+                homeUnit = max(homeUnit, now.unit)
+                if (t - pastAt >= PlateTuning.PAST_EVERY_SEC) {
+                    pastAt = t
+                    past.addLast(Past(small.copyOf(), cells(b, sw, sh, block)))
+                    while (past.size > PlateTuning.PAST_KEEP) past.removeFirst()
+                }
+            }
+        }
         val fresh = if (counting && now != null) due(now) else emptyList()
         for (r in fresh) {
             usual += r.rise / max(1e-6, now!!.unit)
@@ -1469,7 +1747,7 @@ class PlateTracker {
         }
         val seen = !disturbed && now != null && now.q >= PlateTuning.SEEN_Q &&
             (now === pinned || now.score >= PlateTuning.SEEN_SCORE || now.practice.reps.isNotEmpty())
-        return PlateView(seen, now?.now(), height, now?.q ?: 0.0, fresh, count)
+        return PlateView(seen, now?.now(), height, now?.q ?: 0.0, fresh, count, pinned != null, missing)
     }
 
     /**
@@ -1488,13 +1766,7 @@ class PlateTracker {
      * something that never did is not a rep.
      */
     private fun due(tr: PlateTrack): List<PlateRep> {
-        if (tr.provenAt.isInfinite()) {
-            // Since it was found, before the set too: the third of the first three in a row.
-            val p = tr.practice.reps
-            for (i in 2 until p.size) {
-                if (p[i].top - p[i - 1].top <= PlateTuning.RUN_GAP_SEC && p[i - 1].top - p[i - 2].top <= PlateTuning.RUN_GAP_SEC) { tr.provenAt = p[i].t; break }
-            }
-        }
+        prove(tr)
         val reps = tr.counter.reps
         val n = reps.size
         if (n == 0 || reps[n - 1].t <= lastRepT) return emptyList()
@@ -1510,6 +1782,15 @@ class PlateTracker {
             if (r.t > lastRepT && (run[i] >= PlateTuning.PROVEN_REPS || r.rise >= PlateTuning.SURE_RISE_W * tr.unit || r.t > tr.provenAt)) out += r
         }
         return if (out.size > 1) real(out) else out
+    }
+
+    /** Notes when [tr] first lifted in a rhythm since it was found, before the set too: the third of three in a row. */
+    private fun prove(tr: PlateTrack) {
+        if (!tr.provenAt.isInfinite()) return
+        val p = tr.practice.reps
+        for (i in 2 until p.size) {
+            if (p[i].top - p[i - 1].top <= PlateTuning.RUN_GAP_SEC && p[i - 1].top - p[i - 2].top <= PlateTuning.RUN_GAP_SEC) { tr.provenAt = p[i].t; break }
+        }
     }
 
     /** The quick lifts at the end of [reps] that follow each other (tops at most [PlateTuning.RUN_GAP_SEC] apart). */
@@ -1534,11 +1815,6 @@ class PlateTracker {
      * choice ([due]).
      */
     private fun choose(t: Double) {
-        pinned?.let {
-            // The person said which: that one, seen or not, and nothing else.
-            chosen = it
-            return
-        }
         if (tracks.isEmpty()) return
         // Moving like a weight counts only for what also looks somewhat like plates (not a leg bobbing along), and not
         // far less so than the best-looking thing followed.
@@ -1552,17 +1828,32 @@ class PlateTracker {
             val sure = r.size >= 2 && r.takeLast(2).all { it.rise >= PlateTuning.SURE_RISE_W * tr.unit }
             return if (r.size >= PlateTuning.PROVEN_REPS || sure) r.size else 0
         }
+        // Not lifting itself: lying there, or the wrong thing.
+        fun idle(tr: PlateTrack): Boolean {
+            val last = reps(tr).lastOrNull()
+            return (last == null || t - last.t > PlateTuning.IDLE_SEC) && !(if (counting) tr.counter else tr.practice).stirring()
+        }
+        pinned?.let { p ->
+            // The person said which: that one, seen or not, and nothing else in the room. Only where it has been
+            // itself may it be found again by its lifting: the box sat on a look-alike beside it (the strip of a bed's
+            // frame the plates had hung in front of) while the plates went on lifting.
+            chosen = p
+            if (counting && tracks.size > 1 && idle(p)) {
+                val z = zone(p)
+                val mover = tracks.filter { it !== p && within(z, it.now()) }.maxByOrNull { lifting(it) }?.takeIf { lifting(it) > 0 }
+                if (mover != null) pass(p, mover)
+            }
+            return
+        }
         val c = chosen
         val mover = tracks.filter { it !== c }.maxByOrNull { lifting(it) }?.takeIf { lifting(it) > 0 }
         if (c == null) {
-            chosen = mover ?: tracks.maxBy { it.score }
+            // A known weight that is being looked for is not replaced by something that merely looks like plates.
+            chosen = mover ?: if (missing) null else tracks.maxBy { it.score }
             return
         }
         if (mover != null) {
-            // From a weight that is not lifting itself: lying there, or the wrong thing.
-            val last = reps(c).lastOrNull()
-            val idle = (last == null || t - last.t > PlateTuning.IDLE_SEC) && !(if (counting) c.counter else c.practice).stirring()
-            if (idle) chosen = mover
+            if (idle(c)) chosen = mover
         } else if (!counting && c.practice.reps.isEmpty()) {
             // Before anything moved: another one much better-looking.
             val best = tracks.maxBy { it.score }

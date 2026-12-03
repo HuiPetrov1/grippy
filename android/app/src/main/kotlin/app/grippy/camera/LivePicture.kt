@@ -77,7 +77,7 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
      * [weight]: the weight's centre (u, v of the upright picture), if followed. [ageNs]: how old the frame already
      * is (since the camera took it). False when busy or unreadable.
      */
-    fun offer(image: ImageProxy, t: Double, rotation: Int, cut: Cut, weight: DoubleArray?, ageNs: Long = 0): Boolean {
+    fun offer(image: ImageProxy, t: Double, rotation: Int, cut: Cut, weight: DoubleArray?, ageNs: Long = 0, locked: Boolean = false): Boolean {
         if (!busy.compareAndSet(false, true)) return false
         val offered = System.nanoTime()
         val ok = runCatching {
@@ -116,14 +116,14 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
             }
             buffer.rewind()
             val copied = System.nanoTime()
-            worker.execute { make(plan, cw, ch, rotation, cut, weight, t, offered - ageNs, copied - offered) }
+            worker.execute { make(plan, cw, ch, rotation, cut, weight, t, offered - ageNs, copied - offered, locked) }
         }.onFailure { Log.w(TAG, "copy failed", it) }.isSuccess
         if (!ok) busy.set(false)
         return ok
     }
 
     /** [takenNs]: when the camera took the frame ([System.nanoTime]); [copyNs]: the copy on the analysis thread. */
-    private fun make(plan: PictureSize.Plan, cw: Int, ch: Int, rotation: Int, cut: Cut, weight: DoubleArray?, t: Double, takenNs: Long, copyNs: Long) {
+    private fun make(plan: PictureSize.Plan, cw: Int, ch: Int, rotation: Int, cut: Cut, weight: DoubleArray?, t: Double, takenNs: Long, copyNs: Long, locked: Boolean) {
         try {
             val started = System.nanoTime()
             val src = input?.takeIf { it.width == cw && it.height == ch } ?: run {
@@ -131,7 +131,7 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
                 Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888).also { input = it }
             }
             src.copyPixelsFromBuffer(ByteBuffer.wrap(pixels, 0, cw * ch * 4))
-            val bytes = render(plan, src, rotation, cut, weight, t)
+            val bytes = render(plan, src, rotation, cut, weight, t, locked)
             val made = System.nanoTime()
             lastMillis = (made - started) / 1_000_000
             val ok = send(bytes)
@@ -152,7 +152,7 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
      * its quality; its size goes back to [size]. Picture thread (or a test).
      */
     @VisibleForTesting
-    internal fun render(plan: PictureSize.Plan, src: Bitmap, rotation: Int, cut: Cut, weight: DoubleArray?, t: Double): ByteArray {
+    internal fun render(plan: PictureSize.Plan, src: Bitmap, rotation: Int, cut: Cut, weight: DoubleArray?, t: Double, locked: Boolean = false): ByteArray {
         val ow = plan.w; val oh = plan.h
         val out = output?.takeIf { it.width == ow && it.height == oh } ?: run {
             output?.recycle()
@@ -169,7 +169,7 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
         m.postScale(ow.toFloat() / uw, oh.toFloat() / uh)
         m.postTranslate(ow / 2f, oh / 2f)
         canvas.drawBitmap(src, m, smooth)
-        mark(canvas, ow, oh, cut, weight, t)
+        mark(canvas, ow, oh, cut, weight, t, locked)
         val bytes = ByteArrayOutputStream(ow * oh / 4).also { out.compress(Bitmap.CompressFormat.JPEG, plan.quality, it) }.toByteArray()
         size.took(plan, bytes.size)
         lastBytes = bytes.size
@@ -179,9 +179,10 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
     /**
      * A ring on the weight and a short fading trail of where it was in the last second. Scaled with the picture (the
      * TV shows any picture as big), but never thinner or smaller than stays visible in a small JPEG: the white halo
-     * is what survives (JPEG keeps colour at half the pixels, brightness at all of them).
+     * is what survives (JPEG keeps colour at half the pixels, brightness at all of them). Blue while the camera chose
+     * the weight itself; green, with a second ring, once the person has locked it.
      */
-    private fun mark(canvas: Canvas, ow: Int, oh: Int, cut: Cut, weight: DoubleArray?, t: Double) {
+    private fun mark(canvas: Canvas, ow: Int, oh: Int, cut: Cut, weight: DoubleArray?, t: Double, locked: Boolean) {
         if (weight == null) { trail.clear(); return }
         trail.addLast(doubleArrayOf(weight[0], weight[1], t))
         while (trail.isNotEmpty() && t - trail.first()[2] > TRAIL_SEC) trail.removeFirst()
@@ -192,6 +193,8 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
         ringPaint.strokeWidth = maxOf(4f * s, MIN_STROKE_PX)
         haloPaint.strokeWidth = maxOf(8f * s, 2 * MIN_STROKE_PX)
         trailPaint.strokeWidth = maxOf(4f * s, MIN_STROKE_PX)
+        ringPaint.color = if (locked) LOCKED else FOLLOWED
+        trailPaint.color = Color.argb(140, Color.red(ringPaint.color), Color.green(ringPaint.color), Color.blue(ringPaint.color))
         if (trail.size >= 2) {
             val path = Path()
             trail.forEachIndexed { i, p -> if (i == 0) path.moveTo(x(p[0]), y(p[1])) else path.lineTo(x(p[0]), y(p[1])) }
@@ -199,6 +202,7 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
         }
         canvas.drawCircle(x(weight[0]), y(weight[1]), r, haloPaint)
         canvas.drawCircle(x(weight[0]), y(weight[1]), r, ringPaint)
+        if (locked) canvas.drawCircle(x(weight[0]), y(weight[1]), r * 0.45f, ringPaint)
     }
 
     fun close() {
@@ -215,6 +219,8 @@ class LivePicture(private val send: (ByteArray) -> Boolean) {
 
     companion object {
         private const val TAG = "GrippyPicture"
+        private val FOLLOWED = Color.rgb(10, 132, 255)
+        private val LOCKED = Color.rgb(52, 209, 122)
         /** The largest picture: 480 × 640, upright. Every picture has this shape. */
         const val OUT_W = 480
         const val OUT_H = 640

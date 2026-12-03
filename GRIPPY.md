@@ -107,18 +107,26 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   found": look at the TV whether it is on the plates). Something else takes the box only by lifting in a rhythm
   (three quick lifts in a row, or two big ones) while the boxed thing makes no rep; a lift under a fifth of the
   weight's width counts only as one of three in a row (the first three together), a bigger one at once (second real
-  session: a knee shifting twice took the box from the plates lying in plain view and counted two reps). **When
-  the box is on the wrong thing, tap the small camera picture on the main phone and then the plates in the large
-  one** (`CamCommand.Pick`, protocol 4; `PlateTracker.pin`): from then on only what was tapped is the weight,
-  nothing takes over from it, every lift of it counts at once, and while it is hidden nothing else is counted; it is
-  found again by its own look near where it was tapped. Until the camera is moved. The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
+  session: a knee shifting twice took the box from the plates lying in plain view and counted two reps). **Lock
+  target:** between sets the main phone shows the camera's picture with a ring on what it takes for the weight and
+  a "Lock target" button (`CamCommand.Lock`, protocol 5; `PlateTracker.lock`); when the ring is on the wrong thing,
+  tap the plates in the picture instead (`CamCommand.Pick`, protocol 4; `PlateTracker.pin`), which locks what was
+  tapped. Locked (the ring turns green, on the TV too), only that is the weight: nothing else in the room takes
+  over from it, every lift of it counts at once, and while it is hidden nothing else is marked or counted. Until the
+  camera is moved, or "Unlock". A weight that is known (locked, or proven by lifting in a rhythm) and stops matching
+  (it tips on its strap, is covered, is put down) is found again only around where it has been, among what was not
+  there already: the camera keeps how the room looked while the weight was somewhere else, so a look-alike it
+  passes (the dark strip of a bed's frame, a second pair of plates) is known not to be it. In a set nothing else is
+  marked meanwhile (third real session, 3 Dec 2026: after 44 reps the tipped plates stopped matching and the box
+  jumped to a bag across the room). The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
   `PlateBenchTests` checks the Kotlin against the Python reference when `GRIPPY_PLATELAB` points at the
   lab's fixtures. The first real session (2 Dec 2026, recorded from the TV) is replayed by `.lab/plate/replay.py`:
   its findings are in `PlateTracker.kt`'s header. Proven there only as far as the TV's small pictures allow. `WeightCounter.kt` and `RepCounter.kt` (the
   tile and hand counters it replaced) are kept but no longer used by the camera.
 - **Framing:** phone on a stand; **the weight in the picture** for the whole rep, with the strap and the
   hand if possible; nothing else moving up and down near it. The main phone's camera view shows the
-  picture and tints what is being followed green ("Following the weight"). Lifts of a fifth of the weight's
+  picture, upright as the camera phone stands or lies, and tints what is being followed green ("Following the
+  weight"). Lifts of a fifth of the weight's
   width or more count from the first; smaller ones from the 3rd (all three then). The main phone shows the camera's frame rate; below 20 a
   second, give it more light.
 - **The workout (Workout tab):** one big card per exercise: its drawing, the weight at the side with − and +

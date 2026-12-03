@@ -147,13 +147,15 @@ class SetTrace private constructor(private val bin: File, private val meta: File
             val c = tracker.chosen
             stream.writeByte(7)
             stream.writeDouble(t)
+            // Version 8: three more bits in this byte. 16: the person has locked the weight; 32: a known weight is being
+            // looked for where it was; 64: it was found again there in this frame.
             stream.writeByte(
                 when {
                     tracker.disturbed -> 3
                     c == null -> 0
                     c.practice.reps.size >= PlateTuning.PROVEN_REPS || c.counter.reps.size >= PlateTuning.PROVEN_REPS -> 2
                     else -> 1
-                },
+                } or (if (tracker.pinning) 16 else 0) or (if (tracker.missing) 32 else 0) or (if (tracker.returned) 64 else 0),
             )
             stream.writeFloat(c?.score?.toFloat() ?: Float.NaN)
             stream.writeByte(c?.practice?.reps?.size?.coerceAtMost(255) ?: 0)
@@ -265,7 +267,7 @@ class SetTrace private constructor(private val bin: File, private val meta: File
             val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "traces").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val name = exercise.replace("\\", " ").replace("\"", "'")
-            val head = "\"version\":7,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
+            val head = "\"version\":8,\"aspect\":$aspect,\"at\":\"$stamp\",\"exercise\":\"$name\",\"hand\":\"${hand.key}\",\"frontCamera\":$front," +
                 "\"grid\":[${RepFeatures.GRID_W},${RepFeatures.GRID_H}],\"flow\":[${WeightTuning.FLOW_W},${WeightTuning.FLOW_H}]," +
                 "\"verticalIsX\":$verticalIsX,\"gravity\":$gravity,\"rotation\":$rotation"
             SetTrace(File(dir, "$stamp.bin"), File(dir, "$stamp.json"), head)

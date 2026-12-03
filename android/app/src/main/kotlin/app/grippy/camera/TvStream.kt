@@ -10,6 +10,11 @@ import androidx.camera.core.ImageProxy
 import app.grippy.fitboard.FitboardLive
 import app.grippy.fitboard.LiveSession
 import app.grippy.fitboard.LiveSink
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -38,6 +43,8 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
     @Volatile private var line = ""
     /** Pictures due while the network had not taken the last ones yet (since the last [report]). */
     @Volatile private var held = 0
+    /** The person has locked the weight: its mark on the pictures says so. */
+    @Volatile var locked = false
     private var lastHeldAt = 0.0
     private var reportedAt = SystemClock.elapsedRealtime()
 
@@ -161,7 +168,7 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
         if (!picture.free) return
         // On the picture clock rather than at t: frames come every 33 ms, so this alternates between every 2nd and
         // 3rd frame when frames come late, and averages 15 a second.
-        if (picture.offer(image, t, rotation, cut, weight, frameAge(image))) lastPictureAt = maxOf(lastPictureAt + PICTURE_EVERY_SEC, t - PICTURE_EVERY_SEC)
+        if (picture.offer(image, t, rotation, cut, weight, frameAge(image), locked)) lastPictureAt = maxOf(lastPictureAt + PICTURE_EVERY_SEC, t - PICTURE_EVERY_SEC)
     }
 
     /** How long ago the camera took [image] (ns), or 0 when its clock cannot be told. */
@@ -193,14 +200,35 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
         // The network's limit on the picture size follows what got out ([PictureSize.sent]).
         val size = picture.size
         size.sent(s.sent / sec, wasHeld + s.refused)
-        Log.i(
-            TAG,
-            "pictures %.1f/s sent (%d held back by the network, %d refused), %d KB, %d×%d q%d (limit %d, server %s, network %d), copy %.1f ms, JPEG %.1f ms, camera→socket %.0f ms (max %.0f), socket→got %d ms, %s".format(
-                s.sent / sec, wasHeld, s.refused, s.bytes / 1024, s.w, s.h, s.quality, s.limit, size.server ?: "-", size.network,
-                s.copyMs, s.makeMs, s.wholeMs, s.wholeMaxMs, p.gotMs,
-                if (p.pictureWay == FitboardLive.PictureWay.Separate) "own connection" else "on the main connection (Fitboard 1.0)",
-            ),
+        val line = "pictures %.1f/s sent (%d held back by the network, %d refused), %d KB, %d×%d q%d (limit %d, server %s, network %d), copy %.1f ms, JPEG %.1f ms, camera→socket %.0f ms (max %.0f), socket→got %d ms, %s".format(
+            s.sent / sec, wasHeld, s.refused, s.bytes / 1024, s.w, s.h, s.quality, s.limit, size.server ?: "-", size.network,
+            s.copyMs, s.makeMs, s.wholeMs, s.wholeMaxMs, p.gotMs,
+            if (p.pictureWay == FitboardLive.PictureWay.Separate) "own connection" else "on the main connection (Fitboard 1.0)",
         )
+        Log.i(TAG, line)
+        // Every few of these also to the person's Fitboard, next to the TV's own lines: the delay of the picture is
+        // the phone's part (camera to socket, socket to server) plus the TV's, and only together do they say where
+        // a second went (3 Dec 2026: "a 1 second delay", and nothing on record of the phone's share).
+        if (++reports % REPORT_HOME_EVERY == 0) home(line)
+    }
+
+    private var reports = 0
+    private val version: String by lazy { runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "?" }
+    private val poster by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "grippy-tv-log").apply { isDaemon = true } } }
+
+    /** One line into the Fitboard's log (`POST /api/log`), off every other thread; lost without a word when it fails. */
+    private fun home(line: String) {
+        val (url, key) = link ?: return
+        runCatching {
+            poster.execute {
+                runCatching {
+                    val body = buildJsonObject {
+                        put("key", key); put("message", "phone, ${if (session.counting) "counting" else "aiming"}: $line"); put("ua", "Grippy $version")
+                    }.toString().toRequestBody("application/json".toMediaType())
+                    FitboardLive.shared.newCall(Request.Builder().url(url.trimEnd('/') + "/api/log").post(body).build()).execute().close()
+                }
+            }
+        }
     }
 
     /** The camera is closing: "bye", and everything stops. */
@@ -210,6 +238,7 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
         publisher?.close(bye = false)   // the session said bye already
         publisher = null
         ticker.shutdown()
+        runCatching { poster.shutdown() }
         picture.close()
     }
 
@@ -221,6 +250,8 @@ class TvStream(context: Context, private val onLine: (String) -> Unit = {}) {
          */
         const val PICTURE_EVERY_SEC = 1.0 / 15
         private const val REPORT_MS = 5_000L
+        /** Every this many reports (20 s) one goes to the Fitboard's log, which keeps only its last few hundred lines. */
+        private const val REPORT_HOME_EVERY = 4
         private const val AGE_LIMIT_NS = 2_000_000_000L
     }
 }

@@ -21,8 +21,10 @@ object CamLink {
      * 3: no message changed. It only marks the camera phone's app as the one that follows the plates alone and
      * sends its sets for tuning, so the main phone can say when the camera phone still runs an older Grippy (on
      * 2 Dec 2026 a whole session went to an old camera app, counting nothing, with no hint why).
+     * 4: adds [CamCommand.Pick].
+     * 5: adds [CamCommand.Lock] and [CamEvent.Weight].
      */
-    const val PROTOCOL = 4
+    const val PROTOCOL = 5
     /** Bytes of one hand in a [CamEvent.Frame]: 21 points, x and y, one byte each. */
     const val HAND_BYTES = 42
 }
@@ -65,6 +67,12 @@ sealed interface CamCommand {
      * followed and counted, until the camera is moved. Protocol 4.
      */
     data class Pick(val u: Float, val v: Float) : CamCommand
+    /**
+     * "What you have marked is my weight: stay on it" ([on]), or the lock taken off again. Locked, the camera follows
+     * and counts only that, finds it again only where it has been, and takes nothing else in the room for it, until
+     * the camera is moved. Answered with a [CamEvent.Weight]. Protocol 5.
+     */
+    data class Lock(val on: Boolean) : CamCommand
 }
 
 /** Camera phone → main phone. */
@@ -105,6 +113,16 @@ sealed interface CamEvent {
     ) : CamEvent
 
     data class Summary(val durationMs: Int, val tracking: Tracking, val reps: List<RepMark>) : CamEvent
+
+    /**
+     * A few times a second while the camera is open, and at once when it changes: whether the weight is seen, whether
+     * the person has locked it ([CamCommand.Lock], [CamCommand.Pick]), and where it is. Protocol 5.
+     */
+    class Weight(
+        val seen: Boolean, val locked: Boolean,
+        /** Its box: left, top, right, bottom, 0…1 of the upright picture as the camera has it (not mirrored); null when not seen. */
+        val box: FloatArray?,
+    ) : CamEvent
 }
 
 /** Bytes on the wire: the first byte says what it is. Little-endian. */
@@ -117,12 +135,14 @@ object CamCodec {
     private const val TV = 0x06
     private const val INFO = 0x07
     private const val PICK = 0x08
+    private const val LOCK = 0x09
     private const val MAX_LINK = 240
     private const val STATUS = 0x81
     private const val FRAME = 0x82
     private const val REP = 0x83
     private const val SUMMARY = 0x84
     private const val VIEW = 0x85
+    private const val WEIGHT = 0x86
     private const val MAX_TEXT = 80
 
     fun encode(command: CamCommand): ByteArray = when (command) {
@@ -149,6 +169,7 @@ object CamCodec {
         }
         is CamCommand.Pick -> buffer(5).put(PICK.toByte())
             .putShort((command.u.coerceIn(0f, 1f) * 65_535).toInt().toShort()).putShort((command.v.coerceIn(0f, 1f) * 65_535).toInt().toShort()).array()
+        is CamCommand.Lock -> byteArrayOf(LOCK.toByte(), if (command.on) 1 else 0)
     }
 
     fun decodeCommand(bytes: ByteArray): CamCommand? = runCatching {
@@ -177,6 +198,7 @@ object CamCodec {
                 CamCommand.Info(String(name, Charsets.UTF_8), if (grams < 0) null else grams / 1000.0, hand, index, of, b.getInt())
             }
             PICK -> CamCommand.Pick((b.getShort().toInt() and 0xFFFF) / 65_535f, (b.getShort().toInt() and 0xFFFF) / 65_535f)
+            LOCK -> CamCommand.Lock(b.get().toInt() != 0)
             else -> null
         }
     }.getOrNull()
@@ -199,6 +221,13 @@ object CamCodec {
             val b = buffer(8 + event.reps.size * MARK_BYTES).put(SUMMARY.toByte()).putInt(event.durationMs)
                 .put(event.tracking.ordinal.toByte()).putShort(event.reps.size.toShort())
             event.reps.forEach { b.putMark(it) }
+            b.array()
+        }
+        is CamEvent.Weight -> {
+            val box = event.box?.takeIf { it.size >= 4 }
+            val b = buffer(if (box != null) 10 else 2).put(WEIGHT.toByte())
+                .put(((if (event.seen) 1 else 0) or (if (event.locked) 2 else 0) or (if (box != null) 4 else 0)).toByte())
+            if (box != null) for (i in 0 until 4) b.putShort((box[i].coerceIn(0f, 1f) * 65_535).toInt().toShort())
             b.array()
         }
     }
@@ -235,6 +264,11 @@ object CamCodec {
                 val tracking = tracking(b.get())
                 val n = b.getShort().toInt() and 0xFFFF
                 CamEvent.Summary(duration, tracking, List(n) { b.readMark() })
+            }
+            WEIGHT -> {
+                val flags = b.get().toInt()
+                val box = if (flags and 4 != 0) FloatArray(4) { (b.getShort().toInt() and 0xFFFF) / 65_535f } else null
+                CamEvent.Weight(flags and 1 != 0, flags and 2 != 0, box)
             }
             else -> null
         }

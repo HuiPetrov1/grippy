@@ -37,6 +37,8 @@ class RepSession(aspect: Float) {
         val weight: DoubleArray? = null,
         /** How sure the following is (the match of the weight's patch, 0…1). */
         val sure: Double = 0.0,
+        /** The person has locked the weight: only that is followed, until the camera moves or it is unlocked. */
+        val locked: Boolean = false,
     )
 
     private val aspect = aspect.toDouble()
@@ -98,6 +100,10 @@ class RepSession(aspect: Float) {
             picked = null
             tracker.pin(t, p[0] * grey.width, p[1] * grey.height, grey, small, sw, sh, block)
         }
+        locking?.let { on ->
+            locking = null
+            if (on) tracker.lock(t) else tracker.unlock()
+        }
         val v = tracker.push(t, grey, small, sw, sh, block)
         lastView = v
         val moved = tracker.voids != voidsSeen
@@ -131,11 +137,12 @@ class RepSession(aspect: Float) {
         val hint = when {
             tracker.disturbed -> MOVING_HINT
             seen || t - firstAt < FIRST_LOOK_SEC -> null
-            tracker.pinning -> PIN_HINT
+            // A weight that is known is looked for where it was; only after a while is the person asked to do something.
+            v.missing || v.locked -> if (t - unseenSince < LOOKING_SEC) LOOKING_HINT else if (v.locked) PIN_HINT else HINT
             else -> HINT
         }
         if (!counting) {
-            last = Output(0, signal(y), tracking, emptyList(), null, emptyList(), seen, hint, box, max(0.0, v.sure))
+            last = Output(0, signal(y), tracking, emptyList(), null, emptyList(), seen, hint, box, max(0.0, v.sure), v.locked)
             return last
         }
         val out = ArrayList<LiveOut>()
@@ -158,7 +165,7 @@ class RepSession(aspect: Float) {
             fresh += mark
             if (set != null) out += set.counted(n, r.t - beganAt, r.start - beganAt)
         }
-        last = Output(marks.size, signal(y), tracking, fresh, null, out, seen, hint, box, max(0.0, v.sure))
+        last = Output(marks.size, signal(y), tracking, fresh, null, out, seen, hint, box, max(0.0, v.sure), v.locked)
         return last
     }
 
@@ -171,6 +178,14 @@ class RepSession(aspect: Float) {
      * top. Taken up with the next frame ([PlateTracker.pin]). Any thread.
      */
     fun pick(u: Double, v: Double) { picked = doubleArrayOf(u.coerceIn(0.0, 1.0), v.coerceIn(0.0, 1.0)) }
+
+    @Volatile private var locking: Boolean? = null
+
+    /**
+     * The person locked what is marked as the weight on the main phone ([on]), or took the lock off. Taken up with the
+     * next frame ([PlateTracker.lock], [PlateTracker.unlock]). Any thread.
+     */
+    fun lock(on: Boolean) { locking = on }
 
     private fun steady(t: Double, seen: Boolean): Boolean {
         if (seen) { unseenSince = Double.NaN; if (seenSince.isNaN()) seenSince = t } else { seenSince = Double.NaN; if (unseenSince.isNaN()) unseenSince = t }
@@ -242,9 +257,9 @@ class RepSession(aspect: Float) {
 
     /** The hands the hand model found in the frame taken at [t]: only a ruler for centimetres now. */
     fun hands(t: Double, found: List<SeenHand>): Output {
-        if (!counting || t < beganAt) return Output(last.count, last.signal, last.tracking, emptyList(), null, emptyList(), last.seen, last.hint, last.weight, last.sure)
+        if (!counting || t < beganAt) return Output(last.count, last.signal, last.tracking, emptyList(), null, emptyList(), last.seen, last.hint, last.weight, last.sure, last.locked)
         val measured = live?.hands(found).orEmpty()
-        return Output(last.count, last.signal, last.tracking, emptyList(), null, measured, last.seen, last.hint, last.weight, last.sure)
+        return Output(last.count, last.signal, last.tracking, emptyList(), null, measured, last.seen, last.hint, last.weight, last.sure, last.locked)
     }
 
     /**
@@ -283,7 +298,11 @@ class RepSession(aspect: Float) {
         const val HINT = "Can't see the weight: move the camera so the plates are in the picture"
         /** While the camera itself moves (picked up, put down elsewhere): everything found is void until it stands still. */
         const val MOVING_HINT = "The camera is moving: put it down where it sees the plates"
-        const val PIN_HINT = "Lost the weight you picked: tap it again on your phone"
+        const val PIN_HINT = "Lost the weight you locked: put it back in view, or pick it again on your phone"
+        /** A known weight that has just gone out of sight: it is looked for where it was, nothing to do yet. */
+        const val LOOKING_HINT = "Looking for your weight where it was"
+        /** How long that is said before the person is asked to do something. */
+        const val LOOKING_SEC = 5.0
         /** Seen for this long before it is said to be seen… */
         const val SEEN_SEC = 0.2
         /** …and unseen for this long before it is said not to be (a hand passing in front is not news). */

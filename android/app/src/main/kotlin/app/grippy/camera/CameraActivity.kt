@@ -109,6 +109,9 @@ class CameraActivity : ComponentActivity() {
     private val startNanos = System.nanoTime()
     private var lastFrameSentAt = 0.0
     private var lastViewSentAt = 0.0
+    private var lastWeightSentAt = 0.0
+    private var sentSeen = false
+    private var sentLocked = false
     private var lastHandAt = 0.0
     /** The camera buffer's x axis runs along the phone's long side (true for nearly every phone's cameras). */
     @Volatile private var bufferXAlongDeviceY = true
@@ -326,6 +329,7 @@ class CameraActivity : ComponentActivity() {
             }
             is CamCommand.Info -> tv.plan(command)
             is CamCommand.Pick -> session?.pick(command.u.toDouble(), command.v.toDouble())
+            is CamCommand.Lock -> session?.lock(command.on)
         }
     }
 
@@ -465,7 +469,10 @@ class CameraActivity : ComponentActivity() {
         if (flow != null && t - lastViewSentAt >= VIEW_EVERY_SEC && CamHub.listeners.value > 0) {
             lastViewSentAt = t
             val tiles = weightTiles(reps.weightBox())
-            CamHub.events.tryEmit(CamEvent.View(((rotation % 360 + 360) % 360) / 90, ui.front, flow, tiles))
+            // Upright as the plates are followed (by gravity, [turn]), not as the screen is locked: with the phone lying
+            // on its side the main phone showed this picture on its side too, and a tap on it ([CamCommand.Pick])
+            // landed a quarter turn away from what was meant.
+            CamHub.events.tryEmit(CamEvent.View(((turn % 360 + 360) % 360) / 90, ui.front, flow, tiles))
         }
     }
 
@@ -498,6 +505,12 @@ class CameraActivity : ComponentActivity() {
             tv.status(out.tracking, lastFps, out.seen, out.hint)
         }
         lastSeen = out.seen; lastHint = out.hint
+        // For the main phone's lock button: whether the weight is seen, locked, and where (at once when that changes).
+        if ((now - lastWeightSentAt >= WEIGHT_EVERY_SEC || out.seen != sentSeen || out.locked != sentLocked) && CamHub.listeners.value > 0) {
+            lastWeightSentAt = now; sentSeen = out.seen; sentLocked = out.locked
+            CamHub.events.tryEmit(CamEvent.Weight(out.seen, out.locked, out.weight?.let { b -> FloatArray(4) { b[it].toFloat() } }))
+        }
+        tv.locked = out.locked
         val front = ui.front
         val box = out.weight?.let { b -> if (front) floatArrayOf(1f - b[2].toFloat(), b[1].toFloat(), 1f - b[0].toFloat(), b[3].toFloat()) else FloatArray(4) { b[it].toFloat() } }
         val shown = out.hand?.points?.let { p -> if (front) FloatArray(p.size) { i -> if (i % 2 == 0) 1f - p[i] else p[i] } else p }
@@ -632,6 +645,8 @@ class CameraActivity : ComponentActivity() {
         private const val FRAME_EVERY_SEC = 0.1
         private const val STATUS_EVERY_SEC = 2.0
         private const val VIEW_EVERY_SEC = 1.0
+        /** The weight's place and lock for the main phone: a few bytes, often enough for its ring to follow. */
+        private const val WEIGHT_EVERY_SEC = 0.33
         private const val HAND_EVERY_SEC = 1.0
         private const val ALONE_CLOSE_MS = 90_000L
         /** The small picture the plates are looked for in: 160×120 cells (8×8 pixels of a 1280×960 frame). */

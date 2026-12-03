@@ -467,24 +467,28 @@ class FitboardLiveTests {
     }
 
     @Test
-    fun atMostTwoPicturesWaitForAnAnswerTheRestAreSkipped() {
+    fun atMostThreePicturesWaitForAnAnswerTheRestAreSkipped() {
+        // Three since 3 Dec 2026 (two before): at 15 pictures a second the answer to one is often still on its way
+        // when the one after next is ready.
         fitboard.answerGot = false
         val live = live(timing = FitboardLive.Timing(pingMs = 200, deadMs = 5_000, gotMs = 60_000, tickMs = 50))
         waitFor("the pictures connection") { live.wantsPicture }
         assertTrue(live.picture(byteArrayOf(1)))
         assertTrue(live.picture(byteArrayOf(2)))
+        assertTrue(live.wantsPicture)
+        assertTrue(live.picture(byteArrayOf(3)))
         assertFalse(live.wantsPicture)
         val started = System.nanoTime()
         repeat(50) { assertFalse("skipped, not queued", live.picture(ByteArray(30_000))) }
         assertTrue("skipping is instant", System.nanoTime() - started < 100_000_000)
         assertEquals(50, live.skipped)
-        waitFor("the two") { fitboard.sidePictures.size == 2 }
+        waitFor("the three") { fitboard.sidePictures.size == 3 }
         Thread.sleep(200)
-        assertEquals(2, fitboard.sidePictures.size)
+        assertEquals(3, fitboard.sidePictures.size)
         // The answer comes: room again.
         fitboard.sides.last().send("""{"t":"got","n":1}""")
         waitFor("room after got") { live.wantsPicture }
-        assertTrue(live.picture(byteArrayOf(3)))
+        assertTrue(live.picture(byteArrayOf(4)))
         assertFalse(live.wantsPicture)
     }
 

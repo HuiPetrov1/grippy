@@ -259,7 +259,7 @@ class CameraLinkService : Service() {
     /** Frames and the small picture are only worth sending fresh: when the radio is behind, they are dropped, never queued up. */
     private fun send(event: CamEvent) {
         if (subscribers.isEmpty()) return
-        if ((event is CamEvent.Frame || event is CamEvent.View) && queued > MAX_QUEUED_FRAMES) return
+        if ((event is CamEvent.Frame || event is CamEvent.View || event is CamEvent.Weight) && queued > MAX_QUEUED_FRAMES) return
         queued++
         outbox.trySend(Outgoing(event))
     }

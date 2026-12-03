@@ -571,6 +571,49 @@ whether the patch holds through the pick-up are open until a set with lifts arri
 been given these rules yet: `PlateBenchTests` (Kotlin against Python) does not hold until it has. With the phone on
 its side the TV shows the middle 3:4 of the view, not all of it.
 
+## Run 9 — after the third real session (3 Dec 2026)
+
+The first set with real lifts from the floor camera (trace version 7; private, `.lab/real-sets/20261203-131642`):
+118 s, daylight, the phone on its side, the plates on a white pad between the feet, a second pair of plates in a
+bundle a hand's width to their left, a dark bag at the picture's left edge. 63 reps were counted from 43 s on, and
+the person called the measurements great. What went wrong, and what was changed (`camera/PlateTracker.kt`,
+`RepSession.kt`, `CamProtocol.kt`, `measure/RepRunScreen.kt`; tests `PlateThirdSessionTests`):
+
+- **40 s before anything was right.** While the person arranged things the box sat on the strap in the hand, then
+  on the strap's end on the rug, then on something moving up the legs. Once the plates lay free on the pad they
+  scored 0.55–0.57 against 0.45–0.49 for the second pair and had the box (30–39 s). Looks cannot tell two pairs of
+  plates apart: the person can, so the main phone now shows the picture with the ring between sets and has a
+  **Lock target** button, and a tap on the picture locks what was tapped.
+- **The box jumped to the bag mid-set (81.3 s).** After 44 reps the plates, tipped on their strap, stopped matching;
+  that search offered them as a fragment scoring 0.03, the follower gave up, and the chooser fell back to the
+  best-looking thing still followed: the bag, a third of the picture away. A second later the plates were found
+  again (0.28), but as a new candidate that had to lift three times in a rhythm before it was the weight: the reps
+  from 81 to 88 s were never counted. Now a weight that is **known** (locked, or proven by lifting in a rhythm) is
+  never replaced by something that only looks like plates while a set goes on: it is looked for ten times a second
+  around where its centre has been (0.75 of its width beside, 1.5 above, 0.75 below), and what is found there takes
+  on its count at once. It is looked for as soon as it has matched poorly for 0.2 s, not only once it is given up
+  a second later.
+- **The picture as it was.** In the made-up room the lock followed the plates off the pad and then stayed behind on
+  the dark strip of the bed's frame, matching perfectly, while the plates hung above it (the weak spot Run 8 named).
+  A box memory of "other things" did not hold (blobs come out differently each time, and it poisoned itself while
+  the box sat on the wrong thing). What does: the small picture is kept twice a second while the weight is followed
+  well, with the cells the weight was in. A place that now looks as it did at a time the weight was somewhere else
+  holds nothing new: a candidate there is not taken, and the followed weight found sitting on such a place for four
+  frames has gone astray (the place is remembered, the pictures taken while it sat there are thrown out) and is
+  looked for afresh.
+- **The main phone's picture lay on its side.** The camera phone sent its small picture turned as its screen is
+  locked, not as gravity says; with the phone on its side a tap landed a quarter turn away from what was meant.
+  It is sent upright now.
+- **The trace** (version 8) marks in each frame whether the weight is locked, being looked for, and found again.
+
+On the made-up third room (`PlateThirdSessionTests`): tipping mid-set, the plates are found again in 0.3 s and all
+22 reps count at their turn, never a box on the bag or the second pair; locked on the pad, they are followed up into
+the air past the strip; carried off for four seconds mid-set, nothing is marked until they are back.
+
+**Not proven:** none of this has run on the phone. The made-up room is not the real one: how the real plates look
+to the finder at every tilt is known from one set. The first forty seconds' guessing is not better than before; it
+is the person's lock that settles it. `.lab/plate/plate.py` still has none of the rules since Run 8.
+
 ## 12. Files
 
 - `repcounter.py` — the reference (features, counter, hand tracks, session). `eval.py` — replay all traces/variants,

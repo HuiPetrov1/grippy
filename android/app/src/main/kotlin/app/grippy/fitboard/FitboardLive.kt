@@ -100,7 +100,12 @@ class FitboardLive(
         val oldServerRetryMs: Long = 6 * 60 * 60_000L,
         /** Main closed with 4000 this soon after the pictures connection opened (and no `got` yet): a 1.0 server. */
         val oldServerWindowMs: Long = 5_000,
-        val maxUnanswered: Int = 2,
+        /**
+         * Two until 3 Dec 2026. At 15 pictures a second one leaves every 67 ms and its answer takes 60 to 100 ms, so
+         * with two the third was often held back for nothing; with three the phone's rate is the camera's, and a
+         * network that is really behind still shows as three unanswered.
+         */
+        val maxUnanswered: Int = 3,
         /** Pictures on the main connection (a 1.0 server) wait while a ping is this late. */
         val slowPingMs: Long = 400,
     )

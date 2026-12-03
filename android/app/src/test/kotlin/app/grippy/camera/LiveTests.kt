@@ -239,7 +239,14 @@ class TvHandoverTests {
         assertEquals(listOf(0x03, Hand.Left.ordinal), CamCodec.encode(CamCommand.Begin(Hand.Left)).map { it.toInt() })
         assertEquals(listOf(0x04), CamCodec.encode(CamCommand.End).map { it.toInt() })
         assertEquals(CamCommand.Wake(false, "Curl"), CamCodec.decodeCommand(CamCodec.encode(CamCommand.Wake(false, "Curl"))))
-        assertEquals(4, CamLink.PROTOCOL)   // 4: the main phone can point at the weight (Pick)
+        assertEquals(5, CamLink.PROTOCOL)   // 4: the main phone can point at the weight (Pick); 5: and lock it (Lock, Weight)
+        assertEquals(CamCommand.Lock(true), CamCodec.decodeCommand(CamCodec.encode(CamCommand.Lock(true))))
+        assertEquals(CamCommand.Lock(false), CamCodec.decodeCommand(CamCodec.encode(CamCommand.Lock(false))))
+        val weight = CamCodec.decodeEvent(CamCodec.encode(CamEvent.Weight(seen = true, locked = true, box = floatArrayOf(0.25f, 0.5f, 0.75f, 1f)))) as CamEvent.Weight
+        assertTrue(weight.seen && weight.locked)
+        assertEquals(listOf(0.25f, 0.5f, 0.75f, 1f), weight.box!!.map { Math.round(it * 100) / 100f })
+        val unseen = CamCodec.decodeEvent(CamCodec.encode(CamEvent.Weight(seen = false, locked = true, box = null))) as CamEvent.Weight
+        assertTrue(!unseen.seen && unseen.locked && unseen.box == null)
         val pick = CamCommand.Pick(0.25f, 0.8f)
         val back = CamCodec.decodeCommand(CamCodec.encode(pick)) as CamCommand.Pick
         assertEquals(0.25f, back.u, 1e-4f)
