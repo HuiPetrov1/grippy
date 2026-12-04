@@ -102,7 +102,7 @@ class RepSession(aspect: Float) {
         }
         locking?.let { on ->
             locking = null
-            if (on) tracker.lock(t) else tracker.unlock()
+            if (on) tracker.lock(t, grey, small, sw, sh, block) else tracker.unlock()
         }
         val v = tracker.push(t, grey, small, sw, sh, block)
         lastView = v
@@ -138,9 +138,11 @@ class RepSession(aspect: Float) {
             tracker.disturbed -> MOVING_HINT
             // Aiming, the TV says under "Weight found" that it is locked (in a set its banner would cover the picture).
             seen && v.locked && !counting -> LOCKED_NOTE
+            // Aiming with nothing locked: what is marked is a guess, and one tap on the phone settles it.
+            seen && !counting -> GUESS_NOTE
             seen || t - firstAt < FIRST_LOOK_SEC -> null
             // A weight that is known is looked for where it was; only after a while is the person asked to do something.
-            v.missing || v.locked -> if (t - unseenSince < LOOKING_SEC) LOOKING_HINT else if (v.locked) PIN_HINT else HINT
+            v.locked -> if (t - unseenSince < LOOKING_SEC) LOOKING_HINT else PIN_HINT
             else -> HINT
         }
         if (!counting) {
@@ -300,11 +302,13 @@ class RepSession(aspect: Float) {
         const val HINT = "Can't see the weight: move the camera so the plates are in the picture"
         /** While the camera itself moves (picked up, put down elsewhere): everything found is void until it stands still. */
         const val MOVING_HINT = "The camera is moving: put it down where it sees the plates"
-        const val PIN_HINT = "Lost the weight you locked: put it back in view, or pick it again on your phone"
+        const val PIN_HINT = "Can't see your locked weight: lift it, put it back where it lay, or tap it again on your phone"
         /** Not something to do: said on the TV while aiming, so the lock made on the phone is seen to have taken. */
         const val LOCKED_NOTE = "Locked: nothing else in the room is taken for it"
+        /** Aiming, nothing locked: the mark is the camera's guess. */
+        const val GUESS_NOTE = "A guess, not locked: tap your weight on your phone"
         /** A known weight that has just gone out of sight: it is looked for where it was, nothing to do yet. */
-        const val LOOKING_HINT = "Looking for your weight where it was"
+        const val LOOKING_HINT = "Looking for your locked weight"
         /** How long that is said before the person is asked to do something. */
         const val LOOKING_SEC = 5.0
         /** Seen for this long before it is said to be seen… */

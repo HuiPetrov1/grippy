@@ -226,8 +226,10 @@ class PlateSecondSessionTests {
         )
         assertTrue("nothing counted for the head: ${r.counts}", r.counts.none { it < 13.0 })
         assertEquals("reps counted at ${r.counts}", 8, r.counts.size)
-        // Small as they are, each at its own turn from the first: the person has said this is the weight.
-        for (k in 0 until 8) assertTrue("rep ${k + 1} at ${r.counts[k]}", r.counts[k] - (13.0 + 0.6 * k + 0.3) in 0.0..0.3)
+        // Small as they are (a tenth of the plates' width, off the rug they lie on), the first three count together when
+        // the third has come: one such rise of a locked weight lying at home is a shift on the rug, not a lift. From
+        // then on each at its own turn.
+        for (k in 0 until 8) assertTrue("rep ${k + 1} at ${r.counts[k]}", r.counts[k] - (13.0 + 0.6 * max(k, 2) + 0.3) in 0.0..0.3)
         val after = r.views.filter { it.first >= 2.5 }
         assertTrue("the box stays on the plates", after.all { on(it.second.box, room.plateBox) })
         assertTrue("and they are seen", after.count { it.second.seen } >= 0.97 * after.size)

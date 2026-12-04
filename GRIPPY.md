@@ -108,17 +108,19 @@ Two phones, both with Grippy. One stands still and watches; the other is the one
   (three quick lifts in a row, or two big ones) while the boxed thing makes no rep; a lift under a fifth of the
   weight's width counts only as one of three in a row (the first three together), a bigger one at once (second real
   session: a knee shifting twice took the box from the plates lying in plain view and counted two reps). **Lock
-  target:** between sets the main phone shows the camera's picture with a ring on what it takes for the weight and
-  a "Lock target" button (`CamCommand.Lock`, protocol 5; `PlateTracker.lock`); when the ring is on the wrong thing,
-  tap the plates in the picture instead (`CamCommand.Pick`, protocol 4; `PlateTracker.pin`), which locks what was
-  tapped. Locked (the ring turns green, on the TV too), only that is the weight: nothing else in the room takes
-  over from it, every lift of it counts at once, and while it is hidden nothing else is marked or counted. Until the
-  camera is moved, or "Unlock". A weight that is known (locked, or proven by lifting in a rhythm) and stops matching
-  (it tips on its strap, is covered, is put down) is found again only around where it has been, among what was not
-  there already: the camera keeps how the room looked while the weight was somewhere else, so a look-alike it
-  passes (the dark strip of a bed's frame, a second pair of plates) is known not to be it. In a set nothing else is
-  marked meanwhile (third real session, 3 Dec 2026: after 44 reps the tipped plates stopped matching and the box
-  jumped to a bag across the room). The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
+  target:** between sets the main phone shows the camera's picture large; a tap on the weight in it locks that
+  (`CamCommand.Pick`), and "Lock what's ringed" locks the camera's own guess (`CamCommand.Lock`, protocol 5). The
+  ring is white for a guess and green and doubled once locked, on the TV too. A locked weight (`PlateTracker.pin`,
+  `lock`, `locked`) is in one of two places and nowhere else: lying where it was locked (its home, looked at
+  directly every few frames with the patch taken at the lock, or seen there by the finder when its look has
+  changed), or hanging straight above there (followed from home without a break; or, once lost, the thing in that
+  column that has just come up from home or is lifted in a rhythm). When neither can be said nothing is marked and
+  nothing counted ("Looking for your locked weight", then "Can't see your locked weight: lift it, put it back where
+  it lay, or tap it again on your phone"). The first attempt at a lock (3 Dec 2026, version 0.1.484579) kept a
+  zone around where the weight had been and took the best-looking thing in it again and again: in the fourth real
+  session the dot hopped from the plates to a lap, a hand, the strip of the bed's frame, and threw the real plates
+  out twice. Everything is found and followed in blackness (the largest of red, green and blue), not brightness:
+  blue jeans, a blue hoodie, skin and brown wood are light in it. Until the camera is moved, or "Unlock". The numbers were set on made-up sets of the real room (`.lab/plate/`, `tools/repcount/REPORT.md`);
   `PlateBenchTests` checks the Kotlin against the Python reference when `GRIPPY_PLATELAB` points at the
   lab's fixtures. The first real session (2 Dec 2026, recorded from the TV) is replayed by `.lab/plate/replay.py`:
   its findings are in `PlateTracker.kt`'s header. Proven there only as far as the TV's small pictures allow. `WeightCounter.kt` and `RepCounter.kt` (the

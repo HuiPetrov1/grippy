@@ -559,7 +559,7 @@ class CameraActivity : ComponentActivity() {
     private val searchCounts = IntArray(SEARCH_W * SEARCH_H)
     private var row = ByteArray(0)
 
-    /** The frame [shrink] just read as [SEARCH_W]×[SEARCH_H] block means (grey 0…255), buffer orientation: for finding the plates. */
+    /** The frame [shrink] just read as [SEARCH_W]×[SEARCH_H] block means of [Blackness] (0…255), buffer orientation: for finding the plates. */
     private fun searchGrid(): FloatArray =
         FloatArray(SEARCH_W * SEARCH_H) { i -> if (searchCounts[i] == 0) 0f else searchSums[i] / (searchCounts[i] * 256f) }
 
@@ -629,8 +629,9 @@ class CameraActivity : ComponentActivity() {
                 val flowCell = flowBase + flowColumn[x]
                 flowSums[flowCell] += grey
                 flowCounts[flowCell]++
+                // The plates are looked for in how far from black each pixel is, not in its brightness ([Blackness]).
                 val searchCell = searchBase + searchColumn[x]
-                searchSums[searchCell] += grey
+                searchSums[searchCell] += Blackness.of(r, g, b) shl 8
                 searchCounts[searchCell]++
                 o += step * skip
             }

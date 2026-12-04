@@ -127,6 +127,9 @@ class RepRun(
     /** Whether the camera sees the weight, whether it is locked, and where it is (a few times a second; protocol 5). */
     var weight by mutableStateOf<CamEvent.Weight?>(null)
         private set
+    /** The camera phone's protocol version, from its last status (0 until it says): under 5 it cannot lock. */
+    var cameraProtocol by mutableIntStateOf(0)
+        private set
     var aspect by mutableStateOf(0.75f)
         private set
     /** How long the camera has been asked to wake without answering, in seconds. */
@@ -145,7 +148,11 @@ class RepRun(
 
     fun receive(event: CamEvent) {
         when (event) {
-            is CamEvent.Status -> { tracking = event.tracking; if (event.fps > 0) cameraFps = event.fps }
+            is CamEvent.Status -> {
+                tracking = event.tracking
+                if (event.fps > 0) cameraFps = event.fps
+                cameraProtocol = event.protocol
+            }
             is CamEvent.Frame -> {
                 tracking = event.tracking
                 seen = CamCodec.unpackHand(event.points)
@@ -206,8 +213,15 @@ class RepRun(
 
     enum class Cue { Tick, Go, Stop }
 
-    /** Screenshots only: puts the session in a state without a camera phone. */
-    internal fun preview(stage: Stage, index: Int, counting: Int, count: Int, elapsed: Double, restSecondsAgo: Int, done: Map<Int, Result>) {
+    /**
+     * Screenshots only: puts the session in a state without a camera phone. [landscape]: the camera phone lies on its
+     * side (a 64 × 48 picture), else it stands (48 × 64). [weight]: what the camera says about the weight (null: it has
+     * not said); [previewPlate] is where the plate is drawn. [cameraProtocol]: the camera phone's app version.
+     */
+    internal fun preview(
+        stage: Stage, index: Int, counting: Int, count: Int, elapsed: Double, restSecondsAgo: Int, done: Map<Int, Result>,
+        landscape: Boolean = false, weight: CamEvent.Weight? = null, cameraProtocol: Int = app.grippy.camera.CamLink.PROTOCOL,
+    ) {
         this.stage = stage
         this.index = index
         countingIndex = counting
@@ -218,26 +232,47 @@ class RepRun(
         restFrom = if (restSecondsAgo > 0) SystemClock.elapsedRealtime() - restSecondsAgo * 1000L else 0L
         tracking = Tracking.Weight
         cameraFps = 30
-        // A made-up camera picture (a phone standing upright): a wall, a bench, a strap and a plate, the plate followed.
+        this.cameraProtocol = cameraProtocol
+        this.weight = weight
+        // A made-up camera picture: a wall, a bench, a strap down from it and a black plate on the strap, the plate
+        // followed. Drawn upright, then turned into the camera buffer's way round as the camera phone sends it.
         val w = app.grippy.camera.WeightTuning.FLOW_W
         val h = app.grippy.camera.WeightTuning.FLOW_H
+        val quarters = if (landscape) 0 else 1
+        val uw = if (landscape) w else h
+        val uh = if (landscape) h else w
+        val cx = PREVIEW_PLATE_U * uw
+        val cy = PREVIEW_PLATE_V * uh
+        // Where a buffer cell lands in the upright picture (as CameraThumb turns it).
+        fun upright(bx: Int, by: Int) = if (landscape) bx to by else (h - 1 - by) to bx
         val luma = ByteArray(w * h) { i ->
-            val x = h - 1 - i / w          // across the upright picture
-            val y = i % w                  // down it
+            val (x, y) = upright(i % w, i / w)
+            val u = (x + 0.5f) / uw
+            val v = (y + 0.5f) / uh
+            val dx = x + 0.5f - cx
+            val dy = y + 0.5f - cy
             when {
-                y in 44..46 && x in 17..31 -> 40
-                y in 26..43 && x in 23..25 -> 70
-                y in 22..25 && x < 30 -> 215
-                y in 26..27 && x < 22 -> 95
-                else -> 150 - y
+                dx * dx + dy * dy <= PREVIEW_PLATE_R * PREVIEW_PLATE_R -> 28
+                kotlin.math.abs(dx) < 1f && v > 0.40f && v < PREVIEW_PLATE_V -> 70
+                v in 0.34f..0.40f && u < 0.70f -> 215
+                v in 0.40f..0.43f && u < 0.62f -> 95
+                v > 0.90f -> 118
+                else -> (150 - 50 * v).toInt()
             }.toByte()
         }
+        val tile = app.grippy.camera.WeightTuning.TILE
+        val step = app.grippy.camera.WeightTuning.TILE_STEP
         val tilesX = app.grippy.camera.WeightTuning.TILES_X
         val tiles = ByteArray(app.grippy.camera.WeightTuning.TILES) { k ->
-            val r = k / tilesX; val c = k % tilesX
-            (if (c in 9..10 && r in 3..6) 255 else if (c in 6..10 && r in 4..5) 150 else 0).toByte()
+            // The tile's centre, between cells, in the upright picture.
+            val bx = (k % tilesX) * step + tile / 2f
+            val by = (k / tilesX) * step + tile / 2f
+            val dx = (if (landscape) bx else h - by) - cx
+            val dy = (if (landscape) by else bx) - cy
+            // Nothing followed while the camera says it sees no weight.
+            (if (weight?.seen != false && dx * dx + dy * dy <= (PREVIEW_PLATE_R + 2) * (PREVIEW_PLATE_R + 2)) 230 else 0).toByte()
         }
-        view = CamEvent.View(1, false, luma, tiles)
+        view = CamEvent.View(quarters, false, luma, tiles)
         marks.addAll(List(count) { RepMark((it + 1) * 1100, 1100, 100) })
         signal.addAll(List((elapsed * 10).toInt()) { ForcePoint(it / 10.0, 50 + 45 * kotlin.math.sin(it / 10.0 * 2 * Math.PI / 1.1)) })
     }
@@ -362,6 +397,21 @@ class RepRun(
 
     companion object {
         private const val WAKE_RETRY_MS = 4_000L
+
+        /** Screenshots only: the made-up picture's plate, its centre as 0…1 of the upright picture and its radius in cells. */
+        internal const val PREVIEW_PLATE_U = 0.5f
+        internal const val PREVIEW_PLATE_V = 0.72f
+        internal const val PREVIEW_PLATE_R = 6f
+
+        /** Screenshots only: the plate's box (left, top, right, bottom, 0…1) in the made-up picture, as the camera would send it. */
+        internal fun previewPlate(landscape: Boolean): FloatArray {
+            val uw = if (landscape) app.grippy.camera.WeightTuning.FLOW_W else app.grippy.camera.WeightTuning.FLOW_H
+            val uh = if (landscape) app.grippy.camera.WeightTuning.FLOW_H else app.grippy.camera.WeightTuning.FLOW_W
+            return floatArrayOf(
+                PREVIEW_PLATE_U - PREVIEW_PLATE_R / uw, PREVIEW_PLATE_V - PREVIEW_PLATE_R / uh,
+                PREVIEW_PLATE_U + PREVIEW_PLATE_R / uw, PREVIEW_PLATE_V + PREVIEW_PLATE_R / uh,
+            )
+        }
 
         /** A resumed set: the second part's reps and movement follow the first part's. */
         fun join(first: Result, second: Result): Result {

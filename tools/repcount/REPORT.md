@@ -614,6 +614,73 @@ the air past the strip; carried off for four seconds mid-set, nothing is marked 
 to the finder at every tilt is known from one set. The first forty seconds' guessing is not better than before; it
 is the person's lock that settles it. `.lab/plate/plate.py` still has none of the rules since Run 8.
 
+## Run 10 — after the fourth real session (3 Dec 2026, evening)
+
+The first set with the lock of Run 9 (trace version 8; private, `.lab/real-sets/20261203-162039`: 338 s, 12 stills).
+The person: "I lock it after 19 minutes of it not even recognising the weight … and it again keeps on changing and
+moving the dot to other objects", and: "it locks it in a square room where within that square it can still jump to
+other points and not keep staying on the weight itself". The trace, second by second:
+
+- **0–41 s, not locked:** the box sat on the dark wooden floor along the picture's bottom edge (score 0.42, the best
+  in the room in brightness), slid sideways along it, and three "reps" were counted for that.
+- **56 s, locked on the plates** (with the strap lying on them). **65 s:** lifted past the black strip of the bed's
+  frame to knee height, and the patch stayed behind on the strip, matching 0.99–1.00, for five seconds.
+- **72–78 s:** `back()` put the lock on the hand, the strap and the top of the tipped plates in front of the body;
+  nine real lifts were counted (hand and plates move together). **78–83 s:** the plates went back on the pad, the
+  box stayed with the hand.
+- **83–125 s:** `back()` passed the lock to a 320 × 128 track on the lap (a small candidate "nested" in an existing
+  track: the size check was on the candidate, not on what was taken), then to the thigh, then twice to the real
+  plates on the pad, each time thrown out 0.2 s later (the picture memory had filled while the lock sat on the
+  thigh, so the plates were "already there"), then to the bed's strip, then to the hand holding the strap.
+- **125–338 s:** the locked dot sat on that hand while the plates lay on the pad.
+
+What was changed (`camera/PlateTracker.kt` rebuilt from the tracker before Run 9; `RepSession.kt`,
+`CameraActivity.kt`, `measure/RepRunScreen.kt`; tests `PlateThirdSessionTests`, `PlateRealStillsTests`,
+`PlateLockAttackTests`, `screenshots/WeightLockShots`):
+
+- **The lock is a place and a column, not a zone to search.** Locked, the weight lies at home (the patch taken at
+  the lock, looked for there every third frame: on that set's own stills it matches 0.69–0.97 in those where the
+  plates lie on the pad and 0.04–0.46 in those where they are in the air; and the place must still be as dark as it
+  was; or the finder sees something plate-like right there, which is then home, with a new patch), or hangs above
+  home: followed from there without a break (no step over 0.35 of its width a frame, no wide look), inside a
+  column 1.5 widths to either side. Once lost, the weight is the thing in the column that has just come up from
+  home (for 1.5 s), or that is lifted in a rhythm (lifts of 0.12 of its width at least); the finder's blobs thrown
+  out as hollow, high or tall are candidates there too (tipped at knee height the plates are a clean black shape of
+  128 × 96 px and were "hollow"). Put down beside home, or lower than home (locked while it hung), something
+  plate-like seen lying there twice half a second apart is home from then on. Otherwise nothing is marked.
+- **Plates have ends; a strip has none.** A follower standing still away from home whose patch still matches when
+  moved a quarter of its width sideways sits on a strip or an edge and is given up; such things are not followed at
+  all, locked or not. On the set's stills the strip of the bed's frame, the floor's edge and the rug's edge keep
+  0.74–0.98 of their match when slid, the plates, lying and hanging, 0.12–0.61 (`PlateRealStillsTests`). (A first
+  version compared the place with how it looked while the weight lay at home: an independent review measured that
+  on the real stills the strap and the shins change that place by 35–40 grey levels and it would never have fired.)
+- **Someone walking through the picture** is not the camera being moved: the lock is set aside and is back when
+  the room looks as it did (70 % of the small picture within 12 grey levels), void after 12 s otherwise.
+- **Black, not dark.** The search picture and the follower's pixels are the largest of red, green and blue. On the
+  set's twelve stills the floor's edge is the finder's first choice in three in brightness and in none in blackness;
+  the plates lying free are first in all six where they do.
+- **Counting.** A rise under 0.2 of the width that starts with the locked weight lying at home counts only as one of
+  a rhythm (the shift on the pad at 62 s was 0.14; the real lifts of both sets that day were 0.18–1.3, half the
+  width on average).
+- **One tap.** Between sets the main phone shows the picture large and says "Tap your weight in the picture"; every
+  state was rendered and looked at (`WeightLockShots`).
+
+On the made-up fourth session (`theFourthSessionsSetWithTheLock`): locked on the pad, picked up fast past the strip,
+nine lifts, put down with the hand still holding the strap up: nine reps, the dot on the plates or nowhere (a few
+frames trailing during the put-down), back at home at once.
+
+An independent review (`PlateLockAttackTests`, 13 made-up attacks and the real stills) found eleven defects in the
+first drafts of this lock, all fixed: among them four dark things on the person filling every place in the column
+so the weight was never followed again; a list of "other things at the lock" that hid the height the weight later
+hung at; a lock made while the weight hung losing it for good once it was put down; the darkness check at home
+thrown off by a fraction of a pixel.
+
+**Not proven:** none of it has run on the phone, and no real video exists to replay it on: only stills ten seconds
+apart. Known limits: held still in front of something as black as itself the weight is not marked; plates as dark
+as their background cannot be seen at all; three small tugs at the strap in a rhythm while it lies at home count;
+something of the plates' size making three real lifts in the column while the plates are held still in the air
+takes the dot until the plates lie at home or lift again. `.lab/plate/plate.py` has none of the rules since Run 8.
+
 ## 12. Files
 
 - `repcounter.py` — the reference (features, counter, hand tracks, session). `eval.py` — replay all traces/variants,

@@ -397,7 +397,8 @@ class RepSessionTests {
         // Aiming: before the set the weight is found and marked, nothing to do.
         val aim = before!!
         assertTrue(aim.seen)
-        assertNull(aim.hint)
+        // Seen, and nothing locked: the mark is a guess, and the screens say that one tap settles it.
+        assertEquals(RepSession.GUESS_NOTE, aim.hint)
         assertEquals(Tracking.Weight, aim.tracking)
         assertTrue(aim.weight!![3] > 0.93)
         // One count: the main phone's reps, the count the TV shows and the reps measured are the same twelve.

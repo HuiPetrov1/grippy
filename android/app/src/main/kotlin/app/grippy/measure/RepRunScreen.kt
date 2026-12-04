@@ -294,9 +294,17 @@ private fun armLabel(hand: Hand) = "${hand.label} arm"
 @Composable
 private fun ReadyBetweenSets(run: RepRun, data: MeasureSnapshot, onWeight: (Int, Double) -> Unit, onArm: (Int) -> Unit) {
     val c = measureColors()
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    val last = run.lastDone?.let { i -> run.results[i]?.let { i to it } }
+    // With the camera's picture to lock the weight in, the rest timer is a line, not a hero: the picture comes first.
+    val picturing = run.set != null && run.view != null
+    // The picture gets what is left of the screen once what is above it, its words and its button have their room
+    // (measured on the screenshots), so locking the weight needs no scrolling.
+    val around = 4.dp + (if (last != null) 70.dp else 0.dp) + (if (run.restFrom == 0L) 88.dp else 58.dp) +
+        (if (maxWidth < 360.dp) 170.dp else 152.dp) + 8.dp
+    val picture = (maxHeight - around).coerceIn(120.dp, 440.dp)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(4.dp))
-        val last = run.lastDone?.let { i -> run.results[i]?.let { i to it } }
         if (last != null) {
             val (i, result) = last
             OutlinedCard(radius = 22.dp) {
@@ -316,7 +324,7 @@ private fun ReadyBetweenSets(run: RepRun, data: MeasureSnapshot, onWeight: (Int,
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(vertical = if (picturing && run.restFrom != 0L) 8.dp else 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (run.restFrom == 0L) {
                 Text("Ready when you are", style = textStyle(24.sp, FontWeight.Bold, c.text, (-0.3).sp))
                 Spacer(Modifier.height(3.dp))
@@ -325,14 +333,23 @@ private fun ReadyBetweenSets(run: RepRun, data: MeasureSnapshot, onWeight: (Int,
                 var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
                 LaunchedEffect(run.restFrom) { while (true) { now = SystemClock.elapsedRealtime(); delay(250) } }
                 val rest = ((now - run.restFrom) / 1000).coerceAtLeast(0)
-                CapsHeader("Rest")
-                Text("${rest / 60}:${"%02d".format(rest % 60)}", style = textStyle(64.sp, FontWeight.Bold, c.blue, (-2).sp),
-                    modifier = Modifier.semantics { contentDescription = "Resting ${rest / 60} minutes ${rest % 60} seconds" })
+                val clock = "${rest / 60}:${"%02d".format(rest % 60)}"
+                val said = Modifier.semantics { contentDescription = "Resting ${rest / 60} minutes ${rest % 60} seconds" }
+                if (picturing) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CapsHeader("Rest")
+                        Spacer(Modifier.width(10.dp))
+                        Text(clock, style = textStyle(36.sp, FontWeight.Bold, c.blue, (-1).sp), modifier = said)
+                    }
+                } else {
+                    CapsHeader("Rest")
+                    Text(clock, style = textStyle(64.sp, FontWeight.Bold, c.blue, (-2).sp), modifier = said)
+                }
             }
         }
         val next = run.set
-        if (next != null && run.view != null) {
-            WeightLock(run)
+        if (picturing) {
+            WeightLock(run, picture)
             Spacer(Modifier.height(12.dp))
         }
         if (next == null) {
@@ -380,6 +397,7 @@ private fun ReadyBetweenSets(run: RepRun, data: MeasureSnapshot, onWeight: (Int,
             }
         }
         Spacer(Modifier.height(10.dp))
+    }
     }
 }
 
@@ -607,7 +625,8 @@ private fun TrackingPill(tracking: Tracking, counting: Boolean) {
 
 /**
  * What the camera sees: a very small picture (enough to check the framing, with the camera phone's screen
- * facing away) with what it takes for the weight ringed. A tap opens it large, to lock or to point ([WeightDialog]).
+ * facing away) with what it takes for the weight ringed, and whether it is locked. A tap opens it large, to lock
+ * the weight by tapping it there ([WeightDialog]).
  */
 @Composable
 private fun SeenCard(run: RepRun, modifier: Modifier = Modifier) {
@@ -615,7 +634,8 @@ private fun SeenCard(run: RepRun, modifier: Modifier = Modifier) {
     val view = run.view
     val locked = run.weight?.locked == true
     Box(
-        modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF101114)).clickable(enabled = view != null) { picking = true },
+        modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF101114))
+            .clickable(enabled = view != null, onClickLabel = "Open the camera's picture") { picking = true },
         contentAlignment = Alignment.Center,
     ) {
         if (view != null) {
@@ -628,9 +648,10 @@ private fun SeenCard(run: RepRun, modifier: Modifier = Modifier) {
             HandOverlay(run.seen, run.aspect, if (run.tracking == Tracking.Hand) RepGreen else RepAmber, Modifier.fillMaxSize().padding(if (view == null) 6.dp else 0.dp), strokeDp = 2f)
         }
         if (view != null) {
+            // Along the top: the weight hangs low in the picture, and the label must not hide its ring.
             Text(
                 if (locked) "Locked" else "Tap to lock", style = textStyle(9.sp, FontWeight.SemiBold, if (locked) Color.Black else Color.White), textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(if (locked) RepGreen else Color(0x99000000)).padding(vertical = 2.dp),
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().background(if (locked) RepGreen else Color(0x99000000)).padding(vertical = 2.dp),
             )
         }
     }
@@ -642,142 +663,181 @@ private fun CamEvent.View.shape(): Pair<Int, Int> =
     if (quarters % 2 == 1) WeightTuning.FLOW_H to WeightTuning.FLOW_W else WeightTuning.FLOW_W to WeightTuning.FLOW_H
 
 /**
- * Between sets: the camera's picture with the ring on what it takes for the weight, and one button that says "that is
- * my weight, stay on it" ([CamCommand.Lock]). Locked, the camera follows and counts only that and takes nothing else
- * in the room for it, until the camera is moved. On 3 Dec 2026 the box jumped from the plates to a bag across the room
- * in the middle of a set, and the person asked for exactly this.
+ * Between sets: the camera's picture, large, with the ring on what it takes for the weight. Tapping the weight in the
+ * picture locks it ([CamCommand.Pick]); locked, the camera follows and counts only that and takes nothing else in the
+ * room for it, until the camera phone is moved. On 3 Dec 2026 the box jumped from the plates to a bag across the room
+ * in the middle of a set, and the person asked for a lock; the next day they waited 19 minutes for the camera's own
+ * guess to land on the weight, because nothing here said they could simply tap it. So the picture is big, comes first,
+ * and the line under it says what to do.
  */
 @Composable
-private fun WeightLock(run: RepRun) {
-    val c = measureColors()
+private fun WeightLock(run: RepRun, maxPictureHeight: Dp) {
+    val view = run.view ?: return
+    val lock = rememberLock(run)
+    OutlinedCard(radius = 22.dp) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            FittedPicture(run, view, lock, maxPictureHeight)
+            Spacer(Modifier.height(10.dp))
+            LockWords(run, lock)
+        }
+    }
+}
+
+/** The picture as wide as there is room for, in its own shape, and no taller than [maxHeight]. */
+@Composable
+private fun FittedPicture(run: RepRun, view: CamEvent.View, lock: LockState, maxHeight: Dp) {
+    val (across, down) = view.shape()
+    val ratio = across.toFloat() / down
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        WeightPicture(run, view, lock, Modifier.width(minOf(maxWidth, maxHeight * ratio)).aspectRatio(ratio))
+    }
+}
+
+/** What the lock controls keep between taps: where the finger last landed, and whether that tap reached the camera phone. */
+private class LockState(private val camera: CamClient) {
+    var tapped by mutableStateOf<Offset?>(null)
+    var failed by mutableStateOf(false)
+    fun send(command: CamCommand) { failed = !camera.send(command) }
+}
+
+@Composable
+private fun rememberLock(run: RepRun): LockState {
+    val context = LocalContext.current
+    val lock = remember { LockState(CamClient.get(context)) }
+    // The camera phone has said something since: it is connected again.
+    LaunchedEffect(run.weight) { lock.failed = false }
+    // The finger's ring shows for a moment; then the camera's own ring says where the lock is.
+    LaunchedEffect(lock.tapped) { if (lock.tapped != null) { delay(1200); lock.tapped = null } }
+    return lock
+}
+
+/** The camera phone's app version (0: not known yet). Under 5 it cannot lock or say what it locked; under 4 it cannot take a tap. */
+@Composable
+private fun cameraProtocol(run: RepRun): Int {
     val context = LocalContext.current
     val camera = remember { CamClient.get(context) }
-    var picking by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    val view = run.view ?: return
-    val weight = run.weight
-    val older = camera.status?.protocol?.let { it < 5 } == true
-    val (across, down) = view.shape()
-    OutlinedCard(radius = 22.dp) {
-        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.width(if (across >= down) 132.dp else 96.dp).aspectRatio(across.toFloat() / down).clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF101114)).clickable { picking = true },
-            ) {
-                CameraThumb(view, Modifier.fillMaxSize())
-                WeightRing(view, weight, Modifier.fillMaxSize())
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                val (title, color, body) = when {
-                    older -> Triple("Camera phone needs the update", RepAmber, "Open Grippy on it and accept the update: then you can lock the weight from here.")
-                    failed -> Triple("Camera phone not connected", RepAmber, "Try again in a moment.")
-                    weight == null -> Triple("Camera view", c.text, "Waiting for the camera phone to say what it sees.")
-                    weight.locked && weight.seen -> Triple("Locked on your weight", RepGreen, "Nothing else in the room is taken for it, until the camera is moved.")
-                    weight.locked -> Triple("Locked, but out of sight", RepAmber, "Put the weight back where it was, or pick it again in the picture.")
-                    weight.seen -> Triple("Is the ring on your weight?", c.text, "Lock it, so it never switches to something else.")
-                    else -> Triple("No weight found yet", RepAmber, "Tap the picture and point at your plates.")
+    return run.cameraProtocol.takeIf { it > 0 } ?: camera.status?.protocol ?: 0
+}
+
+/**
+ * The camera's picture with its ring; a tap on it locks what is at that point ([CamCommand.Pick]) and shows a white
+ * ring where the finger landed. [modifier] gives it the picture's own shape.
+ */
+@Composable
+private fun WeightPicture(run: RepRun, view: CamEvent.View, lock: LockState, modifier: Modifier = Modifier) {
+    val canTap = cameraProtocol(run) !in 1..3
+    val (uw, uh) = view.shape()
+    val mirror = view.mirror
+    Box(
+        modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF101114))
+            .semantics { contentDescription = "What the camera sees. Tap your weight to lock it." }
+            .pointerInput(mirror, uw, uh, canTap) {
+                if (!canTap) return@pointerInput
+                detectTapGestures { at ->
+                    // The picture is fitted into the box, centred (as CameraThumb draws it).
+                    val k = minOf(size.width.toFloat() / uw, size.height.toFloat() / uh)
+                    val u = ((at.x - (size.width - uw * k) / 2) / (uw * k)).coerceIn(0f, 1f)
+                    val v = ((at.y - (size.height - uh * k) / 2) / (uh * k)).coerceIn(0f, 1f)
+                    lock.tapped = at
+                    // The camera's own picture is not mirrored; the one shown here is, for the front camera.
+                    lock.send(CamCommand.Pick(if (mirror) 1 - u else u, v))
                 }
-                Text(title, style = textStyle(16.sp, FontWeight.Bold, color))
-                Spacer(Modifier.height(2.dp))
-                Text(body, style = textStyle(13.sp, FontWeight.Normal, c.text2))
-                if (!older && weight != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (weight.locked) {
-                            LockChip("Unlock", c.raised, c.text) { failed = !camera.send(CamCommand.Lock(false)) }
-                        } else if (weight.seen) {
-                            LockChip("Lock target", RepGreen, Color.Black) { failed = !camera.send(CamCommand.Lock(true)) }
-                        }
-                        if (weight.locked || weight.seen) Spacer(Modifier.width(8.dp))
-                        LockChip(if (weight.seen || weight.locked) "Wrong thing?" else "Pick it", c.raised, c.text) { picking = true }
-                    }
-                }
+            },
+    ) {
+        CameraThumb(view, Modifier.fillMaxSize())
+        val tapped = lock.tapped
+        if (tapped == null) {
+            WeightRing(view, run.weight, Modifier.fillMaxSize())
+        } else {
+            Canvas(Modifier.fillMaxSize()) {
+                drawCircle(Color(0xB3000000), 16.dp.toPx(), tapped, style = Stroke(width = 6.dp.toPx()))
+                drawCircle(Color.White, 16.dp.toPx(), tapped, style = Stroke(width = 3.dp.toPx()))
             }
         }
     }
-    if (picking) WeightDialog(run) { picking = false }
+}
+
+/** Green and amber dark enough to read as text on a light card; the bright ones on a dark one. */
+@Composable
+private fun okInk() = if (measureColors().dark) RepGreen else Color(0xFF1A7F37)
+
+@Composable
+private fun warnInk() = if (measureColors().dark) RepAmber else Color(0xFFA35200)
+
+/** What the lock is doing and what to do, in one headline and a line under it, and the one button that helps, if any. */
+@Composable
+private fun LockWords(run: RepRun, lock: LockState) {
+    val c = measureColors()
+    val protocol = cameraProtocol(run)
+    val weight = run.weight
+    val locked = weight?.locked == true
+    val seen = weight?.seen == true
+    val (title, color, body) = when {
+        protocol in 1..3 -> Triple("Update Grippy on the camera phone", warnInk(),
+            "Its Grippy is too old to lock your weight from here. Open Grippy on it and accept the update.")
+        protocol == 4 -> Triple("Update Grippy on the camera phone", warnInk(),
+            "Open Grippy on it and accept the update. Until then, tapping your weight still locks it, but this phone can't show the lock.")
+        lock.failed -> Triple("Camera phone not connected", warnInk(),
+            "Your tap didn't reach it. Wait a moment, then tap your weight again.")
+        locked && seen -> Triple("Locked on your weight", okInk(),
+            "Only that is counted, until the camera phone is moved. To lock something else, tap it.")
+        locked -> Triple("Locked, but out of sight", warnInk(),
+            "Put the weight back where it was, or tap it in the picture again.")
+        seen -> Triple("Tap your weight in the picture", c.text,
+            "The white ring is only the camera's guess.")
+        else -> Triple("Tap your weight in the picture", c.text,
+            "The camera then follows and counts only that.")
+    }
+    Text(title, style = textStyle(18.sp, FontWeight.Bold, color, (-0.2).sp))
+    Spacer(Modifier.height(3.dp))
+    Text(body, style = textStyle(14.sp, FontWeight.Normal, c.text2))
+    if (protocol !in 1..4 && (locked || seen)) {
+        Spacer(Modifier.height(10.dp))
+        if (locked) LockChip("Unlock", c.raised, c.text) { lock.send(CamCommand.Lock(false)) }
+        else LockChip("Lock what's ringed", RepGreen, Color.Black) { lock.send(CamCommand.Lock(true)) }
+    }
 }
 
 @Composable
 private fun LockChip(text: String, fill: Color, ink: Color, onClick: () -> Unit) {
     Text(
-        text, style = textStyle(14.sp, FontWeight.SemiBold, ink), maxLines = 1,
-        modifier = Modifier.clip(CircleShape).background(fill).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
+        text, style = textStyle(15.sp, FontWeight.SemiBold, ink), maxLines = 1,
+        modifier = Modifier.clip(CircleShape).background(fill).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 10.dp),
     )
 }
 
-/**
- * The camera's picture, large: lock what is ringed ([CamCommand.Lock]), or tap the weight itself when the ring sits on
- * something else ([CamCommand.Pick], which locks what was tapped).
- */
+/** While counting down or counting: the camera's picture large, with the same tap-to-lock and words as between sets. */
 @Composable
 private fun WeightDialog(run: RepRun, onDismiss: () -> Unit) {
-    val c = measureColors()
-    val context = LocalContext.current
-    val camera = remember { CamClient.get(context) }
-    var tapped by remember { mutableStateOf<Offset?>(null) }
-    var sent by remember { mutableStateOf<Boolean?>(null) }
-    val protocol = camera.status?.protocol
-    val older = protocol != null && protocol < 4
-    val weight = run.weight
-    // Once the camera has taken the tap, its own ring says where the lock is.
-    LaunchedEffect(tapped) { if (tapped != null) { delay(1500); tapped = null } }
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-        dismissButton = {
-            if (weight != null && (weight.locked || weight.seen)) {
-                TextButton(onClick = { sent = camera.send(CamCommand.Lock(!weight.locked)) }) { Text(if (weight.locked) "Unlock" else "Lock target") }
-            }
-        },
-        title = { Text(if (weight?.locked == true) "Locked on your weight" else "Your weight") },
-        text = {
-            Column {
-                val view = run.view
-                if (view != null) {
-                    val (across, down) = view.shape()
-                    val mirror = view.mirror
-                    Box(
-                        Modifier.fillMaxWidth().aspectRatio(across.toFloat() / down).clip(RoundedCornerShape(12.dp)).background(Color(0xFF101114))
-                            .pointerInput(mirror) {
-                                detectTapGestures { at ->
-                                    val u = (at.x / size.width).coerceIn(0f, 1f)
-                                    val v = (at.y / size.height).coerceIn(0f, 1f)
-                                    tapped = at
-                                    // The camera's own picture is not mirrored; the one shown here is, for the front camera.
-                                    sent = camera.send(CamCommand.Pick(if (mirror) 1 - u else u, v))
-                                }
-                            },
-                    ) {
-                        CameraThumb(view, Modifier.fillMaxSize())
-                        WeightRing(view, weight, Modifier.fillMaxSize())
-                        tapped?.let { at ->
-                            Canvas(Modifier.fillMaxSize()) { drawCircle(Color.White, radius = 14.dp.toPx(), center = at, style = Stroke(width = 3.dp.toPx())) }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-                Text(
-                    when {
-                        view == null -> "No picture from the camera phone yet."
-                        older -> "The camera phone has an older Grippy that cannot do this: open Grippy on it and accept the update."
-                        sent == false -> "The camera phone is not connected right now."
-                        weight?.locked == true && weight.seen -> "The green ring is locked on your weight: only that is followed and counted, and nothing else in the room is taken for it. Tap something else to move the lock. It holds until the camera is moved."
-                        weight?.locked == true -> "Locked, but the weight is out of sight. Put it back where it was, or tap it here."
-                        weight?.seen == true -> "The ring is what the camera takes for your weight. Right? Lock it. Wrong? Tap your plates in the picture and it locks on those."
-                        else -> "The camera has not found a weight. Tap your plates in the picture and it locks on them."
-                    },
-                    style = textStyle(13.5.sp, FontWeight.Normal, c.text2),
-                )
-            }
-        },
+        text = { WeightDialogContent(run) },
     )
 }
 
+/** The dialog's inside (also rendered on its own for screenshots). */
+@Composable
+internal fun WeightDialogContent(run: RepRun) {
+    val c = measureColors()
+    val lock = rememberLock(run)
+    // A standing camera's picture would be taller than a short screen.
+    val maxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.45f).dp
+    Column {
+        val view = run.view
+        if (view == null) {
+            Text("No picture from the camera phone yet.", style = textStyle(14.sp, FontWeight.Normal, c.text2))
+        } else {
+            FittedPicture(run, view, lock, maxHeight)
+            Spacer(Modifier.height(12.dp))
+            LockWords(run, lock)
+        }
+    }
+}
+
 /**
- * The ring on the weight, over a [CameraThumb] in the same box: white while the camera chose it by itself, green and
- * doubled once the person has locked it.
+ * The ring on the weight, over a [CameraThumb] in the same box: white while it is the camera's own guess, green and
+ * doubled once the person has locked it. A dark edge keeps it visible on a light wall and on the black plates.
  */
 @Composable
 private fun WeightRing(view: CamEvent.View, weight: CamEvent.Weight?, modifier: Modifier = Modifier) {
@@ -790,12 +850,12 @@ private fun WeightRing(view: CamEvent.View, weight: CamEvent.Weight?, modifier: 
         val left = if (view.mirror) 1 - box[2] else box[0]
         val right = if (view.mirror) 1 - box[0] else box[2]
         val centre = Offset((size.width - w) / 2 + (left + right) / 2 * w, (size.height - h) / 2 + (box[1] + box[3]) / 2 * h)
-        val radius = (maxOf((right - left) * w, (box[3] - box[1]) * h) / 2 + 2.dp.toPx()).coerceAtLeast(5.dp.toPx())
-        val line = (radius / 5).coerceIn(1.5.dp.toPx(), 3.dp.toPx())
+        val radius = (maxOf((right - left) * w, (box[3] - box[1]) * h) / 2 + 2.dp.toPx()).coerceAtLeast(6.dp.toPx())
+        val line = (radius / 6).coerceIn(1.5.dp.toPx(), 3.dp.toPx())
         val color = if (weight.locked) RepGreen else Color.White
-        drawCircle(Color(0xB3000000), radius, centre, style = Stroke(width = line * 2))
-        drawCircle(color, radius, centre, style = Stroke(width = line))
-        if (weight.locked) drawCircle(color, radius * 0.45f, centre, style = Stroke(width = line))
+        val rings = if (weight.locked) listOf(radius, radius + line * 2.2f) else listOf(radius)
+        rings.forEach { drawCircle(Color(0xB3000000), it, centre, style = Stroke(width = line * 2.2f)) }
+        rings.forEach { drawCircle(color, it, centre, style = Stroke(width = line)) }
     }
 }
 
